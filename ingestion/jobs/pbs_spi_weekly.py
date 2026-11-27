@@ -114,10 +114,11 @@ def _match_item(label: str, items: list[CommodityItem], unit: str = "") -> Commo
 
 def _city_avg_columns(header: list[str], cities: dict[str, str]) -> dict[int, str]:
     """Map the AVG column index -> canonical city key. A city header cell sits on
-    its MIN column; AVG is the next column over."""
+    its MIN column; AVG is the next column over. A city marked with an asterisk ("Khuzdar
+    (17)*") had no prices collected that week, the footnote says, so its column is not read."""
     out: dict[int, str] = {}
     for idx, cell in enumerate(header):
-        if not cell or not _CITY_CODE_RE.search(cell):
+        if not cell or not _CITY_CODE_RE.search(cell) or "*" in cell:
             continue
         key = cities.get(_canon_city(cell))
         if key:
@@ -161,22 +162,25 @@ def drop_city_outliers(city_vals: dict[str, float]) -> dict[str, float]:
 _PRICE_TOKEN = re.compile(r"^(?:-|\d[\d,]*\.\d+)$")
 
 
-def _text_header_cities(line: str, cities: dict[str, str]) -> list[str] | None:
+def _text_header_cities(line: str, cities: dict[str, str]) -> list[str | None] | None:
     """'SL. ISLAMABAD RAWALPINDI ... SL.' -> city keys in column order (the derived national
-    average and the change columns after it are not cities). None if not a city header line."""
+    average and the change columns after it are not cities). None if not a city header line.
+    A city marked with an asterisk ("QUETTA**") had its prices repeated from the week before
+    ("... repeated due to strike", the page's footnote): it keeps its column but reads None."""
     words = line.split()
     if not words or not words[0].lower().startswith("sl"):
         return None
-    out = []
+    out: list[str | None] = []
     for w in words[1:]:
-        key = cities.get(re.sub(r"[^a-z]", "", w.lower()))  # "QUETTA**": a footnote mark
+        key = cities.get(re.sub(r"[^a-z]", "", w.lower()))
         if not key or key == "national":
             break
-        out.append(key)
+        out.append(None if "*" in w else key)
     return out if len(out) >= 2 else None
 
 
-def parse_text_pages(texts: list[str], items: list[CommodityItem], cities: dict[str, str]) -> dict[str, dict[str, float]]:
+def parse_text_pages(texts: list[str], items: list[CommodityItem],
+                     cities: dict[str, str]) -> dict[str, dict[str, float]]:
     """The annexure's item rows read from page text, for the 2011-2014 layout whose PDFs carry no
     table structure: a header line names the page's cities ("SL. ISLAMABAD RAWALPINDI ..."), and
     each item line is "3 RICE BASMATI BROKEN KG 75.00 77.50 80.00 72.00 ...": serial, description,
@@ -184,7 +188,7 @@ def parse_text_pages(texts: list[str], items: list[CommodityItem], cities: dict[
     enough for every city (a unit such as "2.5 Ltr." breaks the run). Pure."""
     by_item: dict[str, dict[str, float]] = {}
     for text in texts:
-        page_cities: list[str] | None = None
+        page_cities: list[str | None] | None = None
         for line in text.splitlines():
             found = _text_header_cities(line, cities)
             if found:
@@ -210,7 +214,7 @@ def parse_text_pages(texts: list[str], items: list[CommodityItem], cities: dict[
             dest = by_item.setdefault(it.id, {})
             for k, city_key in enumerate(page_cities):
                 val = _to_float(words[start + 3 * k + 1])  # MIN, AVG, MAX
-                if val is not None and val > 0:
+                if city_key and val is not None and val > 0:
                     dest.setdefault(city_key, val)
     return by_item
 
