@@ -55,7 +55,7 @@ SCHEDULES: list[Schedule] = [
     # SIRKIBOR series. Pure DB derivation; the same-day sbp_kibor scrape wins on overlap.
     Schedule("derive_kibor", {"hour": 9, "minute": 15},
              expected_interval=timedelta(days=14)),
-    # The PakDataHub derived layer (real rates, spreads, import cover, essentials
+    # The derived layer (real rates, spreads, import cover, essentials
     # inflation, fund-category yields...) — recomputed after its inputs land: the
     # morning EasyData/KIBOR derivations, the evening MUFAP runs, and Saturday's SPI.
     # Punjab AMIS wholesale prices (reachable from the VPS): the ~22 major mandis every

@@ -25,6 +25,8 @@ import time
 from collections.abc import Iterable, Iterator
 from datetime import date
 
+from app import brand
+
 log = logging.getLogger(__name__)
 
 TAG = "db-backups"
@@ -122,7 +124,7 @@ class GitHubBackupStore:
         if r.status_code == 404:
             r = self.http.post(f"{self.api}/repos/{self.repo}/releases", json={
                 "tag_name": TAG, "name": "Encrypted database dumps",
-                "body": "Off-site copies of the nightly, restore-tested PakDataHub dumps (AES-256, see README)."})
+                "body": f"Off-site copies of the nightly, restore-tested {brand.NAME} dumps (AES-256, see README)."})
         r.raise_for_status()
         return r.json()
 

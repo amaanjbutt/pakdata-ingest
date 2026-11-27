@@ -315,7 +315,7 @@ def clean(code: str, classification: str, description: str, unit: str | None) ->
             "hs_heading": heading, "unit_clean": u or None}
 
 
-# ---- page names and URL slugs (pakdatahub.com/trade/products/{code}-{slug}) -----------------
+# ---- page names and URL slugs (the site's /trade/products/{code}-{slug}) -----------------
 
 def heading_text(code: str) -> str | None:
     """Official text of an HS chapter (2 digits) or heading (4 digits), from the newest edition

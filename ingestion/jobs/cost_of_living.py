@@ -18,6 +18,11 @@ from ingestion.framework import IngestionJob
 
 # A city needs at least this many base-week items to yield a meaningful index.
 _MIN_BASKET = 8
+# A week enters the index only when most of the base basket is priced in it. Every week since
+# Sep 2019 prices at least 97% of it; the weeks before (back to 2011) price the 21 items the
+# 2007-08 basket shared with today's, and a mean of relatives over that smaller basket would put
+# a composition break into the index rather than a price change.
+_MIN_COVERAGE = 0.9
 # The base week every published index is rebased to (the first SPI week we held). Weeks
 # recovered later that are earlier still (6 Jul 2023, from PBS's media library) are indexed
 # to it too, rather than moving the base and so restating every published value.
@@ -25,13 +30,14 @@ BASE_WEEK = date(2023, 7, 13)
 
 
 def compute_city_indices(rows: list[dict], min_basket: int = _MIN_BASKET,
-                         base_week: date | None = BASE_WEEK) -> dict:
+                         base_week: date | None = BASE_WEEK, min_coverage: float = _MIN_COVERAGE) -> dict:
     """Pure: SPI observation rows -> per-city cost-of-living index.
 
     `rows` are dicts with `series_id`, `obs_date`, `value`, `city`. Returns
     ``{city: {"base": date, "basket_n": int, "points": [(obs_date, index)]}}``,
     each index rebased to 100 at `base_week` (the earliest week when that week has no
-    prices) over the fixed base-week basket. No DB/network — testable in isolation.
+    prices) over the fixed base-week basket, for the weeks that price at least
+    `min_coverage` of that basket. No DB/network — testable in isolation.
     """
     data: dict[str, dict[str, dict]] = defaultdict(lambda: defaultdict(dict))
     all_dates: set = set()
@@ -53,7 +59,7 @@ def compute_city_indices(rows: list[dict], min_basket: int = _MIN_BASKET,
         points = []
         for w in dates:
             rels = [p[w] / p[base] * 100.0 for p in basket.values() if w in p]
-            if rels:
+            if rels and len(rels) >= min_coverage * len(basket):
                 points.append((w, round(sum(rels) / len(rels), 2)))
         out[city] = {"base": base, "basket_n": len(basket), "points": points}
     return out

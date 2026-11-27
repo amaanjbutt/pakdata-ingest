@@ -1,5 +1,7 @@
 import os
 
+from app import brand
+
 
 class Settings:
     """Runtime configuration, read from environment."""
@@ -21,7 +23,7 @@ class Settings:
     timezone: str = "Asia/Karachi"
 
     # Public base URL (for checkout redirects / links).
-    public_base_url: str = os.getenv("PUBLIC_BASE_URL", "https://pakdatahub.com")
+    public_base_url: str = os.getenv("PUBLIC_BASE_URL", brand.SITE)
 
     # LemonSqueezy billing (Merchant of Record — works for PK-domiciled sellers).
     lemonsqueezy_api_key: str = os.getenv("LEMONSQUEEZY_API_KEY", "")
@@ -52,18 +54,18 @@ class Settings:
     r2_endpoint: str = os.getenv("R2_ENDPOINT", "")
     r2_access_key_id: str = os.getenv("R2_ACCESS_KEY_ID", "")
     r2_secret_access_key: str = os.getenv("R2_SECRET_ACCESS_KEY", "")
-    r2_bucket: str = os.getenv("R2_BULK_BUCKET", "pakdatahub-bulk")
+    r2_bucket: str = os.getenv("R2_BULK_BUCKET", brand.BULK_BUCKET)
 
     # Google sign-in (server-side OAuth auth-code flow). Empty => button hidden.
     google_client_id: str = os.getenv("GOOGLE_CLIENT_ID", "")
     google_client_secret: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
     google_redirect_uri: str = os.getenv(
-        "GOOGLE_REDIRECT_URI", "https://api.pakdatahub.com/auth/google/callback"
+        "GOOGLE_REDIRECT_URI", f"{brand.API}/auth/google/callback"
     )
 
     # Transactional email (Resend). Empty => email sending is skipped (no error).
     resend_api_key: str = os.getenv("RESEND_API_KEY", "")
-    email_from: str = os.getenv("EMAIL_FROM", "PakDataHub <noreply@pakdatahub.com>")
+    email_from: str = os.getenv("EMAIL_FROM", brand.EMAIL_FROM)
 
     # Admin panel access + operational notifications. Comma-separated emails whose
     # accounts may reach /v1/admin/* and who receive signup/subscription alerts.

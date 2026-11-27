@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from datetime import date
 
 _CONFIG_PATH = os.path.join(os.path.dirname(__file__), "commodities_config.json")
 
@@ -17,6 +18,8 @@ class CommodityItem:
     min_value: float | None
     max_value: float | None
     max_step: float | None
+    patterns: tuple[str, ...] = ()
+    since: date | None = None  # first week the item's specification holds
 
 
 def _load() -> dict:
@@ -35,6 +38,8 @@ def load_items() -> list[CommodityItem]:
             min_value=i.get("min_value"),
             max_value=i.get("max_value"),
             max_step=i.get("max_step"),
+            patterns=tuple(i.get("patterns", [])),
+            since=date.fromisoformat(i["since"]) if i.get("since") else None,
         )
         for i in cfg["items"]
     ]

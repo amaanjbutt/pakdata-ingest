@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 
 import httpx
 
+from app import brand
+
 log = logging.getLogger("pakdata.alert")
 
 _WEBHOOK = os.getenv("ALERT_WEBHOOK_URL")
@@ -69,7 +71,7 @@ def alert(title: str, message: str) -> None:
         try:
             from app.services.email import send_email
             body = (
-                f'<p style="font-family:system-ui,Arial">PakDataHub ingestion alert.</p>'
+                f'<p style="font-family:system-ui,Arial">{brand.NAME} ingestion alert.</p>'
                 f'<p><b>{title}</b></p>'
                 f'<pre style="background:#f5f5f3;padding:12px;border-radius:6px;'
                 f'white-space:pre-wrap">{message}</pre>'

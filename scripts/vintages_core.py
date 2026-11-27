@@ -30,6 +30,11 @@ can't wipe another's dates. Rollback: DELETE FROM observation_revisions WHERE so
 NULL; restore first_seen_at from vintage_first_seen_bak_sbp_msb (the backup every commit
 extends; the name is historical — it covers every source).
 
+An issue marked `"supersedes_live": true` comes from a source its own job keeps current (PBS's QIM
+workbooks, appended by pbs_lsm): a live revision (source NULL) on one of its points that repeats a
+figure it printed is that release seen late by our ingest, so a commit drops it (backed up in
+observation_revisions_live_bak) and the source's dated print stands.
+
 `candidates` lists bulletin rows that match NO series — figures we don't serve yet, to be
 reviewed and seeded as new series (they then get vintages from the same prints).
 """
@@ -401,6 +406,34 @@ def build_pinned(issues: list[dict], current: dict[tuple[str, str, str], float],
     return first_seen, revisions
 
 
+LIVE_BAK_TABLE = "observation_revisions_live_bak"
+
+
+def live_duplicates(issues: list[dict], live_rows: list[dict]) -> list[dict]:
+    """Live revisions (source NULL) that repeat a figure a `supersedes_live` source printed for that
+    same point. Such a source is kept current by its own job (pbs_lsm adds every QIM workbook it
+    reads), so a live revision on its points is the same release seen by our ingest: a day late, or
+    a stale copy read again (a fake flip). The source's print carries the release's own date; the
+    live copy is dropped. A live revision of a figure the source never printed stays. Pure."""
+    printed: dict[tuple[str, str, str], list[tuple]] = defaultdict(list)
+    for iss in issues:
+        if not iss.get("supersedes_live"):
+            continue
+        for row in iss["rows"]:
+            if "series_id" not in row:
+                continue
+            key, scale = (row["series_id"], dims_key(row.get("dims"))), float(row.get("scale", 1.0))
+            for d, (pub, dp) in row["values"].items():
+                printed[(*key, d)].append((None, pub * scale, dp, scale))
+    out = []
+    for r in live_rows:
+        key = (r["series_id"], dims_key(r["dims"]), str(r["obs_date"])[:10])
+        if r["value"] is not None and any(
+                same_print(p, (None, float(r["value"]), 9, p[3])) for p in printed.get(key, ())):
+            out.append(r)
+    return out
+
+
 # ---- database side ---------------------------------------------------------------------
 
 def load_issues(paths: list[str]) -> list[dict]:
@@ -511,6 +544,10 @@ def apply(paths: list[str], commit: bool = False) -> None:
     else:
         current, mapping, first_seen, revisions, unmatched = {}, {}, {}, [], []
     pinned_first, pinned_revs = build_pinned(pinned, _pinned_current(pinned), VINTAGE_TRACKING_START)
+    owned = sorted({r["series_id"] for i in pinned if i.get("supersedes_live") for r in i["rows"]})
+    live_dupes = live_duplicates(pinned, db.query(
+        "SELECT series_id, obs_date, dims, value, superseded_at FROM observation_revisions "
+        "WHERE source IS NULL AND series_id = ANY(%(s)s)", {"s": owned})) if owned else []
     if pinned:
         per: dict[str, int] = defaultdict(int)
         for r in pinned_revs:
@@ -519,6 +556,9 @@ def apply(paths: list[str], commit: bool = False) -> None:
               f"{len(pinned_first)} points dated, {len(pinned_revs)} superseded values {dict(per)}")
         for r in pinned_revs[:12]:
             print("  revision", r)
+        if owned:
+            print(f"live revisions on {owned} that repeat a source print (dropped, kept in {LIVE_BAK_TABLE}): "
+                  f"{len(live_dupes)}")
 
     excluded = sorted(sid for sid, m in mapping.items() if m.get("excluded"))
     print(f"\nmapped {len(mapping) - len(excluded)} series:")
@@ -597,7 +637,23 @@ def apply(paths: list[str], commit: bool = False) -> None:
                    VALUES (%s, %s, %s::jsonb, %s, %s::date, %s)""",
                 [(sid, d, dk, v, sup, src) for sid, dk, d, v, sup, src in revs],
             )
-    print(f"\ncommitted: {len(dated)} first-seen dates, {len(revs)} revisions (sources={sources})")
+            if live_dupes:
+                cur.execute(
+                    f"CREATE TABLE IF NOT EXISTS {LIVE_BAK_TABLE} AS "
+                    "SELECT *, now() AS dropped_at FROM observation_revisions WHERE false"
+                )
+                keys = [(r["series_id"], r["obs_date"], json.dumps(r["dims"] or {}), r["superseded_at"])
+                        for r in live_dupes]
+                cur.executemany(
+                    f"""INSERT INTO {LIVE_BAK_TABLE} SELECT *, now() FROM observation_revisions
+                       WHERE source IS NULL AND series_id = %s AND obs_date = %s AND dims = %s::jsonb
+                         AND superseded_at = %s""", keys)
+                cur.executemany(
+                    """DELETE FROM observation_revisions
+                       WHERE source IS NULL AND series_id = %s AND obs_date = %s AND dims = %s::jsonb
+                         AND superseded_at = %s""", keys)
+    print(f"\ncommitted: {len(dated)} first-seen dates, {len(revs)} revisions (sources={sources}); "
+          f"{len(live_dupes)} live duplicates dropped")
 
 
 # ---- seed: new series from a vintage document -------------------------------------------

@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 import redis
 from fastapi import Header, HTTPException, Query, Request
 
-from app import db
+from app import brand, db
 from app.config import settings
 
 _redis: redis.Redis | None = None
@@ -309,7 +309,7 @@ def _consume_credit(caller: Caller) -> None:
     if row is None:
         exc = HTTPException(
             status_code=402,
-            detail="this month's 500 calls are used up — they reset on the 1st, or upgrade at pakdatahub.com/pricing",
+            detail=f"this month's 500 calls are used up — they reset on the 1st, or upgrade at {brand.SITE_HOST}/pricing",
         )
         exc.error_code = "credits_exhausted"  # surfaced by the envelope handler
         raise exc
@@ -447,7 +447,7 @@ def _enforce_rate_limit(request: Request, caller: Caller) -> None:
         exc = HTTPException(
             status_code=429,
             detail=(f"daily limit of {caller.limits.per_day:,} calls reached — it resets at 00:00 UTC"
-                    + (", or upgrade at pakdatahub.com/pricing" if caller.plan in ("free", "developer")
+                    + (f", or upgrade at {brand.SITE_HOST}/pricing" if caller.plan in ("free", "developer")
                        else "")),
             headers={"Retry-After": str(_seconds_to_utc_midnight())},
         )

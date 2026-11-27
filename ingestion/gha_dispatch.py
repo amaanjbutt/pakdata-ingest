@@ -53,7 +53,7 @@ def dispatch(workflow: str, inputs: dict | None = None, *,
         return "no GHA_DISPATCH_TOKEN / REQLOG_ARCHIVE_TOKEN"
     url = API.format(repo=REPO, workflow=workflow)
     headers = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
-               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "pakdatahub-scheduler"}
+               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ingest-scheduler"}
     err = ""
     for attempt in range(len(_RETRY_WAITS) + 1):
         if attempt:

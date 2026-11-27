@@ -96,10 +96,18 @@ def _canon_city(cell: str) -> str:
     return _CITY_CODE_RE.sub("", cell).strip().lower()
 
 
-def _match_item(label: str, items: list[CommodityItem]) -> CommodityItem | None:
-    low = (label or "").lower()
+def _norm(text: str) -> str:
+    """Lowercase, commas / brackets / asterisks to spaces, whitespace collapsed: "Milk, Fresh,
+    Unboiled" and "Milk fresh (Un-boiled)" both read "milk fresh ...". Pure."""
+    return " ".join(re.sub(r"[,()*]", " ", (text or "").lower()).split())
+
+
+def _match_item(label: str, items: list[CommodityItem], unit: str = "") -> CommodityItem | None:
+    """The series a row's DESCRIPTION (+ UNIT) belongs to, or None: the first item one of whose
+    aliases (substrings) or patterns (regexes, for the 2011-2019 labels) matches. Pure."""
+    text = _norm(f"{label} {unit}")
     for it in items:
-        if any(alias in low for alias in it.aliases):
+        if any(_norm(a) in text for a in it.aliases) or any(re.search(p, text) for p in it.patterns):
             return it
     return None
 
@@ -150,6 +158,63 @@ def drop_city_outliers(city_vals: dict[str, float]) -> dict[str, float]:
     return {c: v for c, v in city_vals.items() if OUTLIER_LOW * med <= v <= OUTLIER_HIGH * med}
 
 
+_PRICE_TOKEN = re.compile(r"^(?:-|\d[\d,]*\.\d+)$")
+
+
+def _text_header_cities(line: str, cities: dict[str, str]) -> list[str] | None:
+    """'SL. ISLAMABAD RAWALPINDI ... SL.' -> city keys in column order (the derived national
+    average and the change columns after it are not cities). None if not a city header line."""
+    words = line.split()
+    if not words or not words[0].lower().startswith("sl"):
+        return None
+    out = []
+    for w in words[1:]:
+        key = cities.get(re.sub(r"[^a-z]", "", w.lower()))  # "QUETTA**": a footnote mark
+        if not key or key == "national":
+            break
+        out.append(key)
+    return out if len(out) >= 2 else None
+
+
+def parse_text_pages(texts: list[str], items: list[CommodityItem], cities: dict[str, str]) -> dict[str, dict[str, float]]:
+    """The annexure's item rows read from page text, for the 2011-2014 layout whose PDFs carry no
+    table structure: a header line names the page's cities ("SL. ISLAMABAD RAWALPINDI ..."), and
+    each item line is "3 RICE BASMATI BROKEN KG 75.00 77.50 80.00 72.00 ...": serial, description,
+    unit, then MIN / AVG / MAX per city. The prices are the first run of decimal figures long
+    enough for every city (a unit such as "2.5 Ltr." breaks the run). Pure."""
+    by_item: dict[str, dict[str, float]] = {}
+    for text in texts:
+        page_cities: list[str] | None = None
+        for line in text.splitlines():
+            found = _text_header_cities(line, cities)
+            if found:
+                page_cities = found
+                continue
+            words = line.split()
+            if not page_cities or len(words) < 3 or not words[0].isdigit():
+                continue
+            need = 3 * len(page_cities)
+            start = None
+            run = 0
+            for i, w in enumerate(words[1:], start=1):
+                run = run + 1 if _PRICE_TOKEN.match(w) else 0
+                if run == 1:
+                    start = i
+                if run >= need:
+                    break
+            if run < need or start is None or start < 2:
+                continue
+            it = _match_item(" ".join(words[1:start]), items)
+            if it is None:
+                continue
+            dest = by_item.setdefault(it.id, {})
+            for k, city_key in enumerate(page_cities):
+                val = _to_float(words[start + 3 * k + 1])  # MIN, AVG, MAX
+                if val is not None and val > 0:
+                    dest.setdefault(city_key, val)
+    return by_item
+
+
 def parse_spi_pdf(pdf_bytes: bytes, fallback_date: date | None = None) -> tuple[date, list[Record]]:
     """Parse an SPI Annexure PDF into (week_ended_date, records).
 
@@ -162,11 +227,13 @@ def parse_spi_pdf(pdf_bytes: bytes, fallback_date: date | None = None) -> tuple[
     obs_date: date | None = None
     # (item_id) -> {city_key: avg_value}
     by_item: dict[str, dict[str, float]] = {}
+    texts: list[str] = []
 
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         for page in pdf.pages:
+            texts.append(page.extract_text() or "")
             if obs_date is None:
-                for line in (page.extract_text() or "").splitlines():
+                for line in texts[-1].splitlines():
                     if re.search(r"(prices on|week ended|w\.e\.f|for the week|dated)", line, re.I):
                         obs_date = _parse_date(line)
                         if obs_date:
@@ -186,7 +253,7 @@ def parse_spi_pdf(pdf_bytes: bytes, fallback_date: date | None = None) -> tuple[
             for row in data:
                 if not row or not row[0] or not str(row[0]).strip().isdigit():
                     continue
-                it = _match_item(row[1] if len(row) > 1 else "", items)
+                it = _match_item(row[1] if len(row) > 1 else "", items, row[2] if len(row) > 2 else "")
                 if it is None:
                     continue
                 dest = by_item.setdefault(it.id, {})
@@ -198,11 +265,19 @@ def parse_spi_pdf(pdf_bytes: bytes, fallback_date: date | None = None) -> tuple[
                         continue
                     dest.setdefault(city_key, val)  # first page wins if duplicated
 
+    if not by_item:  # 2011-2014 layout: no ruled table, read the text lines
+        by_item = parse_text_pages(texts, items, cities)
+
     if obs_date is None:
         obs_date = fallback_date or date.today()
 
+    # An item priced to an earlier specification (the 2007-08 basket's 10 kg flour bag, 2.5 l oil
+    # tin, ... before the week ended 5 Sep 2019) is not the same series: its rows are not read.
+    since = {it.id: it.since for it in items if it.since}
     records: list[Record] = []
     for item_id, city_vals in by_item.items():
+        if item_id in since and obs_date < since[item_id]:
+            continue
         city_vals = drop_city_outliers(city_vals)
         for city_key, val in city_vals.items():
             records.append(Record(item_id, obs_date, val, {"city": city_key}))

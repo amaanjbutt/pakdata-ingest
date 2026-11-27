@@ -1,7 +1,7 @@
 name: ingest
 # EasyData + SBP ingestion from GitHub's Azure runners (which reach easydata.sbp.org.pk
 # and sbp.org.pk, unlike the VPS). Writes to the VPS Postgres over a restricted SSH tunnel.
-# Source of truth: amaanjbutt/pakdata ops/gha-ingest/workflows/ — synced here on every merge.
+# Generated file: edits made in this repository are overwritten on the next sync.
 on:
   schedule:
     # 4 runs/day. The 07/19 slots were the amaanu01 mirror's until 2026-10-25 (retired:

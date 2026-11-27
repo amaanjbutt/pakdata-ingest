@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 from datetime import date, timedelta
 
-from app import db
+from app import brand, db
 from ingestion import alerting
 from ingestion.framework import IngestionJob
 
@@ -102,7 +102,7 @@ WHERE f <> 1
 
 class DataQualityJob(IngestionJob):
     name = "data_quality"
-    source = "PakDataHub"
+    source = brand.NAME
 
     def run(self, backfill: bool = False) -> dict:
         run_id = self._start_run()

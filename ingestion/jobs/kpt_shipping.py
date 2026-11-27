@@ -383,7 +383,7 @@ _C = dict(module="external", frequency="daily", source="KPT", source_url=SOURCE_
 CARGO_TYPES = ["all", "general", "bulk", "dry", "liquid", "containers", "break_bulk"]
 _DIR = ["all", "import", "export"]
 _AT = ("in the 24 hours to 07:30 each day (Karachi Port Trust's daily tonnage statement; history from "
-       "November 2026, when PakDataHub began storing it)")
+       "November 2026, when daily storage began)")
 CATALOG = [
     dict(id="ports.karachi.cargo_handled", name="Karachi Port cargo handled (24 hours)", unit="metric ton",
          max_value=2e6, dimensions={"level": ["total", "cargo_type", "commodity", "terminal"], "direction": _DIR,

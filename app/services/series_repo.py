@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from app import db
+from app import brand, db
 
 
 def _catalog_clauses(
@@ -202,10 +202,11 @@ VINTAGE_TRACKING_START = date(2026, 8, 17)
 # Where a superseded value came from: backfills carry a source tag, live revisions
 # (our own ingests since VINTAGE_TRACKING_START) have none.
 REVISION_SOURCES = {
-    None: "PakDataHub revision tracking",
+    None: f"{brand.NAME} revision tracking",
     "sbp_msb": "SBP Monthly Statistical Bulletin",
     "sbp_msb_na": "SBP Monthly Statistical Bulletin (national accounts tables)",
     "wapda_web": "WAPDA river-flow tables (earlier web copies, Internet Archive)",
+    "pbs_qim": "PBS monthly QIM releases",
 }
 
 

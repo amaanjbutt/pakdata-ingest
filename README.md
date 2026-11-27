@@ -1,12 +1,8 @@
-# pakdata-ingest (mirror)
+# ingest
 
-This public repository runs PakDataHub's scheduled ingestion on GitHub Actions — the jobs whose publishers
-(SBP, SBP EasyData, MUFAP, PBS) block the production server. Each workflow opens a restricted SSH tunnel to the
-production database and runs `python -m ingestion.run <job>`.
+Scheduled data-ingestion jobs that run on GitHub Actions. Each workflow opens an SSH tunnel to a
+database and runs `python -m ingestion.run <job>`.
 
-**Do not edit this repository directly.** It is overwritten on every merge to the private source repository
-(`backend/` → repo root, `ops/gha-ingest/workflows/` → `.github/workflows/`). Make changes there.
+This repository is generated: changes made here are overwritten on the next sync.
 
-No secrets are stored in this repository; workflows read them from GitHub Actions secrets.
-
-Website: https://pakdatahub.com · API: https://api.pakdatahub.com
+No secrets are stored here; workflows read them from GitHub Actions secrets.

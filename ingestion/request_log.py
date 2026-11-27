@@ -19,7 +19,7 @@ import logging
 import os
 from datetime import date, datetime, time as dtime, timedelta, timezone
 
-from app import db
+from app import brand, db
 
 log = logging.getLogger(__name__)
 
@@ -205,7 +205,7 @@ class GitHubReleaseStore:
         if r.status_code == 404:
             r = self.http.post(f"{self.api}/repos/{self.repo}/releases", json={
                 "tag_name": tag, "name": f"API request log {tag[7:]}",
-                "body": "Raw PakDataHub API request log (pseudonymous: hashed IPs, no query strings)."})
+                "body": f"Raw {brand.NAME} API request log (pseudonymous: hashed IPs, no query strings)."})
         r.raise_for_status()
         return r.json()
 

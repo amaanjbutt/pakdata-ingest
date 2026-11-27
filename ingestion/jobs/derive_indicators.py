@@ -1,4 +1,4 @@
-"""derive_indicators — the PakDataHub derived layer (deterministic, every plan).
+"""derive_indicators — the derived layer (deterministic, every plan).
 
 Indicators no publisher prints, computed from official series already in our database
 with a published formula: spliced long histories, real interest rates, spreads, import
@@ -7,7 +7,7 @@ derivation (no fetch), re-run after the inputs land; every point is recomputed e
 (idempotent upsert), so a revised input revises the derived value too — and the
 revision trigger records it like any other.
 
-Labelling: `series.source = 'PakDataHub'` and `series.derivation` (JSONB) =
+Labelling: `series.source = brand.NAME` and `series.derivation` (JSONB) =
 {"method": ..., "inputs": [...], "version": N} — exposed as `derived` on catalog records
 and series `meta`. The official layer is never modelled; this layer is clearly marked.
 
@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Callable
 
-from app import db
+from app import brand, db
 from ingestion.framework import IngestionJob
 
 Points = list[tuple[date, float]]
@@ -470,7 +470,7 @@ def load_inputs(keys: set[str]) -> dict[str, Points]:
 
 class DeriveIndicatorsJob(IngestionJob):
     name = "derive_indicators"
-    source = "PakDataHub"
+    source = brand.NAME
 
     def run(self, backfill: bool = False) -> dict:
         run_id = self._start_run()
@@ -501,12 +501,12 @@ class DeriveIndicatorsJob(IngestionJob):
         db.execute(
             """INSERT INTO series (id, module, name, description, unit, frequency, source, tier, is_active,
                                    min_value, max_value, derivation)
-               VALUES (%s, %s, %s, %s, %s, %s, 'PakDataHub', 'basic', true, %s, %s, %s::jsonb)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, 'basic', true, %s, %s, %s::jsonb)
                ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description,
                    module = EXCLUDED.module, unit = EXCLUDED.unit, frequency = EXCLUDED.frequency,
-                   source = 'PakDataHub', derivation = EXCLUDED.derivation, is_active = true""",
-            (s.id, s.module, s.name, f"{s.method} Derived by PakDataHub from official series.",
-             s.unit, s.frequency, s.bounds[0], s.bounds[1], json.dumps(derivation)),
+                   source = EXCLUDED.source, derivation = EXCLUDED.derivation, is_active = true""",
+            (s.id, s.module, s.name, f"{s.method} Derived by {brand.NAME} from official series.",
+             s.unit, s.frequency, brand.NAME, s.bounds[0], s.bounds[1], json.dumps(derivation)),
         )
 
     def _upsert(self, sid: str, pts: Points) -> int:

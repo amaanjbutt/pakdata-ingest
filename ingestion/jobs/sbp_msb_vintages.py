@@ -26,7 +26,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app import db
+from app import brand, db
 from ingestion.framework import IngestionJob
 
 IND_SOURCE = "msb_2005_2026.json"  # indicators page of every issue (source sbp_msb)
@@ -126,7 +126,7 @@ class SbpMsbFetchJob(IngestionJob):
 
 class VintagesRefreshJob(IngestionJob):
     name = "vintages_refresh"
-    source = "PakDataHub"
+    source = brand.NAME
 
     def run(self, backfill: bool = False) -> dict:
         from scripts import vintages_core as core
