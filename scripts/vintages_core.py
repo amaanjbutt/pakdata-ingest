@@ -396,6 +396,11 @@ def build_pinned(issues: list[dict], current: dict[tuple[str, str, str], float],
         chain: list[tuple] = []
         for p in pts:
             if chain and same_print(chain[-1], p):
+                if p[2] > chain[-1][2]:
+                    # the same figure with more decimals (a 2-dp PDF release, then a 4-dp
+                    # workbook): one print, dated by the first; later prints compare with the
+                    # finer figure, so a restatement smaller than the coarse rounding still counts
+                    chain[-1] = (chain[-1][0], p[1], p[2], p[3], chain[-1][4])
                 continue
             chain.append(p)
         for a, b in zip(chain, chain[1:]):

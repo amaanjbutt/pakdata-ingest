@@ -26,7 +26,8 @@ Every workbook is also a vintage: PBS restates the last year or so of months wit
 After a successful run the job adds the workbook to `vintage_source_files` (`pbs_qim.json`, source
 `pbs_qim`) as an issue dated by its upload, holding only the prints that are new or changed, and
 the VPS's `vintages_refresh` rebuilds first prints and revisions from it.
-`scripts/vintages_lsm.py` built the source from every workbook in the media library (Jul 2025 →).
+`scripts/vintages_lsm.py` built the source from every release in the media library: six PDFs
+(Nov 2023 → May 2025, two decimals) and every workbook (Jul 2025 →).
 """
 from __future__ import annotations
 
@@ -140,32 +141,39 @@ def newest_qim_upload(media_json: str) -> str | None:
 
 # ---- vintages ---------------------------------------------------------------------------
 
-def _latest_prints(issues: list[dict]) -> dict[tuple[str, str], float]:
-    """{(series id, period): its latest print} over vintages_core issues with pinned rows. Pure."""
-    last: dict[tuple[str, str], float] = {}
+def _latest_prints(issues: list[dict]) -> dict[tuple[str, str], tuple[float, int]]:
+    """{(series id, period): (its latest print, decimals printed)} over vintages_core issues with
+    pinned rows. Pure."""
+    last: dict[tuple[str, str], tuple[float, int]] = {}
     for iss in sorted(issues, key=lambda i: (i["published"], i["issue"])):
         for row in iss["rows"]:
-            for d, (v, _dp) in row["values"].items():
-                last[(row["series_id"], d)] = v
+            for d, (v, dp) in row["values"].items():
+                last[(row["series_id"], d)] = (v, dp)
     return last
 
 
-def vintage_issue(issue: str, published: date, records: list[Record], previous: list[dict]) -> dict | None:
-    """One workbook as a vintages_core issue (pinned rows, source pbs_qim) holding only the prints
-    that are new or differ from that point's latest print in `previous`. None when there are none
-    (a workbook read again), or when the workbook ends before the newest month already kept: a
-    stale copy must not read as a revision back. Pure."""
+def vintage_issue(issue: str, published: date, records: list[Record], previous: list[dict],
+                  dp: int = _DP) -> dict | None:
+    """One release as a vintages_core issue (pinned rows, source pbs_qim) holding only the prints
+    that are new or differ from that point's latest print in `previous`. `dp`: decimals the release
+    prints (workbooks 4, the older PDF releases 2). A print with more decimals than the last one is
+    kept even when it agrees at the coarser precision: it is the figure later prints compare with
+    (vintages_core reads the pair as one print, not a revision). None when there are none (a
+    workbook read again), or when the release ends before the newest month already kept: a stale
+    copy must not read as a revision back. Pure."""
     last = _latest_prints(previous)
     if last and records and newest_month(records).isoformat() < max(d for _sid, d in last):
         return None
     rows: dict[str, dict] = {}
     for r in records:
         sid, d = canonicalize_id(r.series_id), r.obs_date.isoformat()
-        v = round(float(r.value), _DP)
-        if (sid, d) in last and abs(last[(sid, d)] - v) < 0.5 * 10 ** -_DP:
-            continue
+        v = round(float(r.value), dp)
+        if (sid, d) in last:
+            lv, ldp = last[(sid, d)]
+            if dp <= ldp and abs(lv - v) <= 0.5 * 10 ** -dp * (1 + 1e-9):
+                continue
         row = rows.setdefault(sid, {"label": sid, "series_id": sid, "dims": {}, "scale": 1.0, "values": {}})
-        row["values"][d] = [v, _DP]
+        row["values"][d] = [v, dp]
     if not rows:
         return None
     # supersedes_live: every workbook the job reads lands here, so a live revision on these points
@@ -174,12 +182,13 @@ def vintage_issue(issue: str, published: date, records: list[Record], previous: 
             "supersedes_live": True, "rows": [rows[k] for k in sorted(rows)]}
 
 
-def vintage_issues(workbooks: list[tuple[str, date, list[Record]]]) -> list[dict]:
-    """[(file name, upload date, records)] → the pbs_qim source: one issue per workbook that
-    printed something new, oldest upload first. Pure."""
+def vintage_issues(releases: list[tuple]) -> list[dict]:
+    """[(file name, upload date, records[, decimals printed])] → the pbs_qim source: one issue per
+    release that printed something new, oldest upload first. Decimals default to the workbooks' 4
+    (scripts/vintages_lsm.py passes 2 for the PDF releases). Pure."""
     issues: list[dict] = []
-    for name, published, records in sorted(workbooks, key=lambda w: (w[1], w[0])):
-        iss = vintage_issue(f"{published.isoformat()}_{name}", published, records, issues)
+    for name, published, records, *dp in sorted(releases, key=lambda w: (w[1], w[0])):
+        iss = vintage_issue(f"{published.isoformat()}_{name}", published, records, issues, *dp)
         if iss:
             issues.append(iss)
     return issues
