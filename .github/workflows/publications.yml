@@ -17,6 +17,10 @@ on:
         description: 'Space-separated jobs to run (default: sbp_payment_systems sbp_sme_finance sbp_msb_fetch)'
         required: false
         default: ''
+      backfill:
+        description: 'Run the jobs with --backfill (every release the publisher still lists): true/false'
+        required: false
+        default: 'false'
 concurrency:
   group: publications
   cancel-in-progress: false
@@ -94,9 +98,10 @@ jobs:
           mkdir -p /tmp/raw
           set +e
           fail=0
+          extra=""; [ "${{ github.event.inputs.backfill }}" = "true" ] && extra="--backfill"
           for job in ${{ steps.due.outputs.jobs }}; do
             echo "::group::$job"
-            python -m ingestion.run "$job" --force
+            python -m ingestion.run "$job" --force $extra
             rc=$?; echo "exit=$rc for $job"; [ $rc -eq 0 ] || fail=1
             echo "::endgroup::"
           done

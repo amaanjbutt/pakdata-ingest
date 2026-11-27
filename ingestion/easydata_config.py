@@ -25,13 +25,21 @@ class EasyDataSeries:
     backfill_start: str
     easydata_dataset_code: str | None = None
     easydata_last_refresh: str | None = None
+    # Older-vintage series whose history the 2026-08-19 vintage merge copied into a continuous
+    # series (e.g. federal tax revenue FY2011-14 into the FY2011 → series) and then deleted: still
+    # listed here because SBP still serves them — dq_audit re-reads them to confirm the merged
+    # points — but never catalogued or pulled again (they would be duplicates of the merged series).
+    merged_into: str | None = None
 
 
-def load_series() -> list[EasyDataSeries]:
+def load_series(include_merged: bool = False) -> list[EasyDataSeries]:
+    """Configured series, without the merged older-vintage members unless `include_merged`."""
     with open(_CONFIG_PATH, encoding="utf-8") as f:
         cfg = json.load(f)
     out: list[EasyDataSeries] = []
     for s in cfg["series"]:
+        if s.get("merged_into") and not include_merged:
+            continue
         out.append(
             EasyDataSeries(
                 easydata_key=s["easydata_key"],
@@ -49,8 +57,18 @@ def load_series() -> list[EasyDataSeries]:
                 backfill_start=s.get("backfill_start", "2000-01-01"),
                 easydata_dataset_code=s.get("easydata_dataset_code"),
                 easydata_last_refresh=s.get("easydata_last_refresh"),
+                merged_into=s.get("merged_into"),
             )
         )
+    return out
+
+
+def merged_members() -> dict[str, list[EasyDataSeries]]:
+    """{merged series id: the older-vintage members whose history it holds}."""
+    out: dict[str, list[EasyDataSeries]] = {}
+    for s in load_series(include_merged=True):
+        if s.merged_into:
+            out.setdefault(s.merged_into, []).append(s)
     return out
 
 

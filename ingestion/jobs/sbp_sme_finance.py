@@ -13,10 +13,12 @@ pdfplumber extract_tables), each with three quarter columns:
   2. facility-wise composition, 3. sector-wise, 4. bank-cluster share,
   5. Islamic SME finance.
 
-Each PDF carries three quarters, so parsing the latest each quarter accumulates
-history; `--backfill` walks older child pages (off-format older PDFs are skipped
-by the framework's per-file resilience). SME finance is genuinely absent from
-EasyData.
+Each PDF carries three quarters (the quarter, the one before, a year earlier),
+so parsing the latest each quarter accumulates history; `--backfill` walks every
+child page, oldest first so the newest print of a quarter wins. The tables have
+this layout from Mar-2017 (history from Mar-2016); the 2015-16 releases print only
+outstanding financing and borrowers, and Mar/Jun-2015 none we can read (skipped by
+the framework's per-file resilience). SME finance is genuinely absent from EasyData.
 """
 from __future__ import annotations
 
@@ -45,12 +47,15 @@ _BN = ("pkr_bn", 0, 100000)   # Rs billion amounts
 _PCT = ("percent", -5, 100)   # ratios/shares
 _CNT = ("count", 0, 100000000)
 
-# section number (Table No N) -> {row-label prefix: Series}
+# section number (Table No N) -> {row-label prefix: Series}. Labels are matched after a leading
+# footnote star is dropped; a prefix may be a regex (SBP's wording drifts between releases:
+# "Private Sector Financing" until 2020, "*Domestic Private Sector Financing" in Dec-2022,
+# "SME Fin as %age …" / "SME Finance as %age …").
 _SECTIONS: dict[int, dict[str, Series]] = {
     1: {
         "Outstanding SME Financing": Series("sme.outstanding", "Outstanding SME Financing", *_BN),
-        "Domestic Private Sector": Series("sme.private_sector_financing", "Domestic Private Sector Financing", *_BN),
-        "SME Fin as": Series("sme.share_pvt_sector", "SME Finance as % of Domestic Private Sector Financing", *_PCT),
+        r"(Domestic )?Private Sector Financing": Series("sme.private_sector_financing", "Domestic Private Sector Financing", *_BN),
+        r"SME Fin(ance)? as": Series("sme.share_pvt_sector", "SME Finance as % of Domestic Private Sector Financing", *_PCT),
         "SME NPLs Ratio": Series("sme.npl_ratio", "SME NPLs Ratio", *_PCT),
         "No. of SME Borrowers": Series("sme.borrowers", "Number of SME Borrowers", *_CNT),
     },
@@ -131,14 +136,16 @@ def parse_sme_finance(pages) -> list[Record]:
         if tm:
             section = int(tm.group(1))
             continue
-        label = cells[0]
-        if not label:
+        # the label is the first non-empty cell (the Mar-2025 tables have an empty first column)
+        first = next((i for i, c in enumerate(cells) if c), None)
+        if first is None:
             continue
-        nums = [v for v in (_clean(c) for c in cells[1:]) if v is not None]
+        label = cells[first].lstrip("*").strip()
+        nums = [v for v in (_clean(c) for c in cells[first + 1:]) if v is not None]
         if len(nums) < 3:
             continue
         for prefix, s in _SECTIONS.get(section, {}).items():
-            if label.startswith(prefix):
+            if re.match(prefix, label):
                 for d, v in zip(dates, nums[:3]):
                     records.append(Record(s.id, d, v, {}))
                 break
@@ -165,8 +172,7 @@ class SbpSmeFinanceJob(PdfReportJob):
         pages = self._child_pages()
         if not backfill:
             pages = pages[:2]            # newest couple of quarters
-        else:
-            pages = pages[:24]           # ~6 years; older PDFs pre-date this format
+        # backfill: every release (Mar-2015 →); the 24-page cap it had left 2016-03 → 2019-03 out
         out: list[tuple[str, date]] = []
         for (yr, mo), page_url in pages:
             for pdf in self._links(page_url, r"\.pdf$"):

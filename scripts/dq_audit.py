@@ -372,6 +372,28 @@ def probe_easydata(series_ids: list[str]) -> None:
         print(f"last rows: {rows[-3:]}")
 
 
+def _merged_history(job, quota, key: str, members: list, stats: Counter) -> dict[date, float | None]:
+    """SBP's points for the older-vintage members merged into a series (2026-08-19), at the series'
+    scale (`easydata_units.SPLICED`). The series' own SBP key no longer lists those dates, so without
+    them every merged point read as `missing_source`. Compared only — never written back."""
+    from ingestion.easydata_units import SPLICED
+    from ingestion.jobs.easydata_sync import QuotaExhausted
+    out: dict[date, float | None] = {}
+    for m in members:
+        try:
+            msrc = _fetch_easydata(job, quota, m.easydata_key)
+        except QuotaExhausted:
+            raise
+        except Exception:  # noqa: BLE001 — a member SBP no longer serves just stays unconfirmed
+            stats["merged_fetch_error"] += 1
+            continue
+        f = SPLICED.get((key.split(".", 1)[0], m.easydata_dataset_code), 1.0)
+        for d, v in msrc.items():
+            out.setdefault(d, None if v is None else v * f)
+        stats["merged_members_read"] += 1
+    return out
+
+
 def _write_source_values(job, sid: str, src: dict[date, float | None], stats: Counter) -> None:
     """Write SBP's current figure for the points of `sid` that differ or that we lack, through
     the sync job's own validate + upsert (so they land as ordinary publisher revisions and
@@ -409,7 +431,7 @@ def reconcile_easydata(budget: int = 500, include_all: bool = False, commit: boo
     """Pull each candidate series' full history from EasyData and compare every point; with
     `apply`, write SBP's current figure where ours differs or is missing."""
     from app import db
-    from ingestion.easydata_config import load_series
+    from ingestion.easydata_config import load_series, merged_members
     from ingestion.jobs.easydata_sync import EasyDataSyncJob, QuotaExhausted
     from ingestion.quota import QuotaCounter, QuotaPool
 
@@ -420,6 +442,7 @@ def reconcile_easydata(budget: int = 500, include_all: bool = False, commit: boo
     quota = QuotaPool(job.api_keys, base_path="./data/dq_quota.json") if len(job.api_keys) > 1 \
         else QuotaCounter("./data/dq_quota.json")
     key_of = {s.id: s.easydata_key for s in load_series()}
+    members = merged_members()
     stats: Counter = Counter()
     t_end = time.time() + deadline_s
     for c in _candidates(budget, include_all):
@@ -445,8 +468,13 @@ def reconcile_easydata(budget: int = 500, include_all: bool = False, commit: boo
                     (sid, job.redact(str(exc))[:300]))
             continue
         if commit and apply:
-            _write_source_values(job, sid, src, stats)
-        _store_reconciliation(sid, "easydata", src, commit, stats, evidence=f"easydata:{key}")
+            _write_source_values(job, sid, src, stats)  # the series' own SBP key only
+        try:
+            merged = _merged_history(job, quota, key, members.get(sid, []), stats)
+        except QuotaExhausted:
+            stats["stopped_quota"] += 1
+            break
+        _store_reconciliation(sid, "easydata", {**merged, **src}, commit, stats, evidence=f"easydata:{key}")
     if commit:
         _save_dataset_names()
     if _ALERTS:

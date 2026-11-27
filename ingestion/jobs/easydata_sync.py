@@ -43,6 +43,16 @@ from ingestion.framework import IngestionJob, Record
 from ingestion.quota import QuotaCounter, QuotaPool
 
 API_BASE = "https://easydata.sbp.org.pk/api/v1/series"
+
+# SBP's data API cannot serve a series whose code holds '&' (TS_GP_BS_SNWALFR_Q.S&NWALR0010 …, 54
+# series): '%26' answers 404, a raw '&' is refused by SBP's firewall ("Access Denied"), and
+# '%2526' / dropping the '&' answer 404 too (checked 2026-11-28; the dataset's meta lists them
+# fine). Pulling them only spent 54 calls a run on 404s, so they are left out until SBP fixes it.
+_UNROUTABLE = re.compile(r"&")
+
+
+def unroutable(s: EasyDataSeries) -> bool:
+    return bool(_UNROUTABLE.search(s.easydata_key))
 DATASET_META_URL = "https://easydata.sbp.org.pk/api/v1/dataset/{code}/meta"
 INCREMENTAL_OVERLAP_DAYS = 40
 CALL_SPACING_SECONDS = 0.4
@@ -265,7 +275,13 @@ class EasyDataSyncJob(IngestionJob):
         value written by `_update_refresh` was never read back), and with one shared
         priority the file order decided who got the 450-series budget — the confidence
         surveys (module social in the DB) went unpulled from Aug-2026. Take the DB's
-        refresh date (the later of the two) and the DB's module."""
+        refresh date (the later of the two) and the DB's module.
+
+        A catalog row with no refresh date has never been pulled into this database, so the
+        snapshot's date says nothing about it: it is cleared, and the series is pulled as soon
+        as its dataset is meta-checked. (The 368 rows `seed_missing_easydata_catalog` added on
+        2026-11-13 carry no date; their snapshot dates — 2022-12-28 for the fiscal tables, say —
+        equal SBP's, so they read as up to date and were never pulled.)"""
         rows = db.query(
             "SELECT id, module, easydata_last_refresh FROM series WHERE id = ANY(%(ids)s)",
             {"ids": [s.id for s in series]},
@@ -279,7 +295,9 @@ class EasyDataSyncJob(IngestionJob):
                 continue
             db_ref = r.get("easydata_last_refresh")
             ref = s.easydata_last_refresh
-            if db_ref is not None and (ref is None or str(db_ref) > str(ref)):
+            if db_ref is None:
+                ref = None  # never pulled here
+            elif ref is None or str(db_ref) > str(ref):
                 ref = str(db_ref)
             out.append(replace(s, module=r.get("module") or s.module, easydata_last_refresh=ref))
         return out
@@ -311,8 +329,8 @@ class EasyDataSyncJob(IngestionJob):
 
     def _data_url(self, s: EasyDataSeries, backfill: bool, api_key: str | None = None) -> str:
         start = self._start_date(s, backfill)
-        # Some series codes carry reserved characters (e.g. 'S&NWALR0010'); the
-        # key is one path segment and must be percent-encoded or EasyData 500s.
+        # The key is one path segment, percent-encoded. (Codes with '&' — the 54
+        # 'S&NWALR…' lending-rate series — can't be fetched at all: see `unroutable`.)
         key = quote(s.easydata_key, safe="")
         return (
             f"{API_BASE}/{key}/data?api_key={api_key or self.api_key}"
@@ -654,7 +672,7 @@ class EasyDataSyncJob(IngestionJob):
                 if len(self.api_keys) > 1
                 else QuotaCounter(self.quota_path)
             )
-            series = self._with_db_state(load_series())
+            series = self._with_db_state([s for s in load_series() if not unroutable(s)])
             # Wall-clock deadline so the run always finishes with a terminal status
             # (partial) even if EasyData is slow/erroring — never hangs to the runner
             # timeout and leaves a zombie 'running' row.

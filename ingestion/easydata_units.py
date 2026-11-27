@@ -41,6 +41,12 @@ VERIFIED: dict[str, tuple[str, str, str]] = {
                        "received_saudi_arabia 437.48, remittances.workers_remittances_received_u_e 446.25", _D),
     "TS_GP_ES_SWR_M": ("usd_mn", _HB + "Homeremit_Arch.xlsx ('(Million US Dollars)'): total Sep-26 3,587.764715, "
                        "Jul-18 1,974.35 = external.workers_remittances (the seasonally adjusted twin shares its unit)", _D),
+    "TS_GP_BOP_MRECCOM_M": ("usd_th", _HB + "Import_Payments_by_all_Commodities.pdf (Import Payments by all "
+                            "Commodities, '(Thousand US Dollar)'): Oct-26 P chapter 93 Arms and Ammunition 1,256 = "
+                            "bop.import_payments_arms_ammunition_parts_acces_2 1,256.33", "2026-11-28"),
+    "TS_GP_BOP_XRECCOM_M": ("usd_th", _HB + "Export_Receipts_by_All_Commodities.pdf (Export Receipts by all "
+                            "Commodities, '(Thousand US Dollar)'): Oct-26 P chapter 93 Arms and Ammunition 2,511 = "
+                            "bop.export_receipts_arms_ammunition_parts_acces_2 2,511.22", "2026-11-28"),
     "TS_GP_BOP_XMGS_M": ("usd_mn", _HB + "exp_import_BOP.pdf (Exports, Imports and Balance of Trade as per BOP, "
                          "'(Million US $)'): Sep-26 P exports 3,015, imports 6,172 = bop.goods_export_fob 3,015, "
                          "bop.goods_import_fob 6,172", _D),
