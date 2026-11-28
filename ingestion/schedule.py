@@ -189,6 +189,10 @@ WORKSTATION: frozenset[str] = frozenset({
     # NEPRA's performance reports of the distribution companies: annual (posted ~Feb) + half-year
     # (Jul-Dec, posted ~Feb); NEPRA answers only Pakistani traffic
     "nepra_disco_performance",
+    # the distribution companies' tariff schedules: transcribed into backend/data/electricity/ (the
+    # notifications are scans); the job reads only those files, so it runs in the api container after a
+    # deploy that changes them. NEPRA's inventory (scripts/nepra_tariff_inventory.py) runs on the PC.
+    "nepra_tariffs",
     "pbs_agri_census", "pbs_lfs", "pbs_hies", "pbs_pslm", "pbs_trade_hs", "kpt_tonnage_history",
     # WAPDA's river-flow workbook: frozen since 20 Dec 2024, and wapda.gov.pk times out from the VPS
     "wapda_river_flows",

@@ -131,12 +131,24 @@ def _rows_plants(cur) -> list[tuple]:
 
 
 def _rows_discos(cur) -> list[tuple]:
-    """Each distribution company NEPRA evaluates, opening the comparison page at its row."""
+    """Each distribution company NEPRA evaluates, opening the comparison page at its row, and each
+    company's electricity tariff (one builder: `refresh` replaces a kind's rows per builder)."""
     from ingestion.discos_pk import DISCOS
 
+    cur.execute("SELECT DISTINCT disco FROM electricity_tariffs")
+    tariffs = {r[0] for r in cur.fetchall()}
     cur.execute("SELECT DISTINCT dims->>'disco' FROM observations WHERE series_id = 'energy.disco.td_losses'")
     present = {r[0] for r in cur.fetchall()}
     out = []
+    for d in DISCOS:
+        if d.code not in tariffs:
+            continue
+        who = d.name if d.code == "K-Electric" else f"{d.short} ({d.code})"
+        out.append(("disco", f"tariff:{d.code}", f"Electricity tariff, {who}",
+                    "Rates per unit, slabs and fixed charges", f"/energy/tariffs?disco={d.code}", 3.0,
+                    _hay(d.code, d.name, d.short, d.area, *d.aliases,
+                         "electricity tariff bill rate per unit kwh slab fixed charges protected unprotected "
+                         "lifeline peak off-peak bijli")))
     for d in DISCOS:
         if d.code not in present:
             continue
