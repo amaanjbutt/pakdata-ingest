@@ -2,7 +2,8 @@
 
 `/v1/search?kinds=all` (and the site's ⌘K, /coverage and dashboard search) looks these up
 next to the series catalog: trade products and partner countries, districts, power plants,
-mandi crops and markets, river gauging sites, mutual funds, AMCs and debt securities. Each row carries the page
+mandi crops and markets, river gauging sites, electricity distribution companies, mutual funds, AMCs
+and debt securities. Each row carries the page
 it opens (`url`) and a `haystack` of every name it goes by (official text, PBS's abbreviation,
 Urdu names, plant aliases), trigram-indexed.
 
@@ -21,7 +22,7 @@ from app import db
 log = logging.getLogger(__name__)
 
 KINDS = ("trade_product", "trade_country", "district", "plant", "mandi_crop", "mandi_market",
-         "fund", "amc", "security", "river_site")
+         "fund", "amc", "security", "river_site", "disco")
 
 
 def _slug(s: str) -> str:
@@ -129,6 +130,24 @@ def _rows_plants(cur) -> list[tuple]:
     return out
 
 
+def _rows_discos(cur) -> list[tuple]:
+    """Each distribution company NEPRA evaluates, opening the comparison page at its row."""
+    from ingestion.discos_pk import DISCOS
+
+    cur.execute("SELECT DISTINCT dims->>'disco' FROM observations WHERE series_id = 'energy.disco.td_losses'")
+    present = {r[0] for r in cur.fetchall()}
+    out = []
+    for d in DISCOS:
+        if d.code not in present:
+            continue
+        title = d.name if d.code == "K-Electric" else f"{d.name} ({d.code})"
+        out.append(("disco", d.code, title, f"Electricity distribution company · {d.area}",
+                    f"/energy/discos#{d.slug}", 3.5,
+                    _hay(d.code, d.name, d.short, d.area, d.province, *d.aliases,
+                         "electricity distribution company disco power losses load shedding recovery saidi saifi")))
+    return out
+
+
 def _rows_river_sites(cur) -> list[tuple]:
     from ingestion.water_pk import SITES
 
@@ -193,7 +212,7 @@ def _rows_funds(cur) -> list[tuple]:
     return out
 
 
-BUILDERS = (_rows_trade, _rows_districts, _rows_plants, _rows_mandi, _rows_funds, _rows_river_sites)
+BUILDERS = (_rows_trade, _rows_districts, _rows_plants, _rows_mandi, _rows_funds, _rows_river_sites, _rows_discos)
 
 
 def refresh() -> dict:

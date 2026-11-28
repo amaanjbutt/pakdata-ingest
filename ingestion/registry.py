@@ -29,6 +29,7 @@ from ingestion.jobs.mufap_fund_portfolio import MufapFundPortfolioJob
 from ingestion.jobs.mufap_debt_trades import MufapDebtTradesJob
 from ingestion.jobs.mufap_tfc_valuations import MufapTfcValuationsJob
 from ingestion.jobs.mufap_pkrv import MufapPkrvJob
+from ingestion.jobs.nepra_disco_performance import NepraDiscoPerformanceJob
 from ingestion.jobs.nepra_generation import NepraGenerationJob
 from ingestion.jobs.pbs_agri_census import PbsAgriCensusJob
 from ingestion.jobs.pbs_census_2023 import PbsCensus2023Job
@@ -103,6 +104,7 @@ JOBS: dict[str, type[IngestionJob]] = {
     PcgaCottonArrivalsJob.name: PcgaCottonArrivalsJob,
     # Run from a workstation (the publishers block the VPS); annual / one-off sources.
     NepraGenerationJob.name: NepraGenerationJob,
+    NepraDiscoPerformanceJob.name: NepraDiscoPerformanceJob,
     PbsCensus2023Job.name: PbsCensus2023Job,
     PbsEconomicCensusJob.name: PbsEconomicCensusJob,
     PbsAgriCensusJob.name: PbsAgriCensusJob,

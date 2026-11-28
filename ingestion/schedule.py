@@ -186,6 +186,9 @@ MONITORED_EXTERNAL: list[Schedule] = [
 # the records inside the api container (docs/ingestion.md). Not scheduled, not monitored.
 WORKSTATION: frozenset[str] = frozenset({
     "nepra_generation", "pbs_census_2023", "pbs_census_history", "pbs_economic_census",
+    # NEPRA's performance reports of the distribution companies: annual (posted ~Feb) + half-year
+    # (Jul-Dec, posted ~Feb); NEPRA answers only Pakistani traffic
+    "nepra_disco_performance",
     "pbs_agri_census", "pbs_lfs", "pbs_hies", "pbs_pslm", "pbs_trade_hs", "kpt_tonnage_history",
     # WAPDA's river-flow workbook: frozen since 20 Dec 2024, and wapda.gov.pk times out from the VPS
     "wapda_river_flows",
