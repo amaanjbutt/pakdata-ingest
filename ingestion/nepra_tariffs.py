@@ -209,6 +209,9 @@ CLASSES: dict[str, TariffClass] = {c.code: c for c in [
     TariffClass("G", "Public lighting", "Other", 81),
     TariffClass("H", "Residential colonies attached to industrial premises", "Other", 82),
     TariffClass("I", "Railway traction", "Other", 83),
+    TariffClass("J-1", "Special contract, 66 kV and above, 20 MW and above", "Other", 86),
+    TariffClass("J-2", "Special contract J-2", "Other", 87),
+    TariffClass("J-3", "Special contract J-3", "Other", 88),
     TariffClass("K-1", "Special contract: Azad Jammu & Kashmir", "Other", 84),
     TariffClass("K-2", "Special contract: Rawat Lab", "Other", 85),
 ]}
@@ -237,10 +240,15 @@ class Row:
     variable: float | None = None             # Rs/kWh, the applicable (billed) rate
     determined: float | None = None           # Rs/kWh, NEPRA's determined rate
     line: int = 0
+    withheld: tuple = ()          # columns left blank: no copy of the schedule settles them
 
 
 _SLAB = re.compile(r"(?:(?P<upto>up\s*to|upto)\s*(?P<u>\d+)|(?P<a>\d{1,3})\s*[-–]\s*(?P<b>\d{2,4})|above\s*(?P<above>\d+))"
                    r"\s*(units?)?", re.I)
+
+
+# a load bracket printed before the slab: 'For Sanctioned load up to 5 kW', 'peak load requirement less than 5 kW'
+_LOAD = re.compile(r"(sanctioned|peak)\s+load(\s+requirement)?\s+(up\s*to|upto|less\s+than|below|exceeding|of)\s*\d+\s*kw", re.I)
 
 
 def _slab(label: str) -> tuple[int | None, int | None]:
@@ -306,10 +314,12 @@ def canon_row(section: str, label: str, tou: str = "", group_hint: str | None = 
     if s in ("A1", "A-1"):
         if prepaid:
             return item("A-1", "prepaid", "Residential, prepaid")
-        if tou or re.search(r"time of use|tou|5\s*kw\s*(&|and)?\s*above|exceeding\s*5", low):
+        # 'exceeding 5 kW' is the load; 'For Consumption exceeding 50 Units' (2015 prints) is a slab heading
+        if tou or re.search(r"time of use|\btou\b|5\s*kw\s*(&|and)?\s*above|exceeding\s*5\s*kw", low):
             extra["load"] = ">=5kW"
             return item("A-1", "tou", "Residential, 5 kW and above (time of use)")
-        lo, hi = _slab(lab)
+        # 'For Sanctioned load up to 5 kW - Up to 50 Units' (2010 prints): the load is not the slab
+        lo, hi = _slab(_LOAD.sub(" ", lab))
         if lo is None:
             raise ValueError(f"residential line without a slab: {label!r}")
         grp = ("lifeline" if re.search(r"life\s*line", low) else
@@ -328,9 +338,9 @@ def canon_row(section: str, label: str, tou: str = "", group_hint: str | None = 
             return item("A-2", "evcs", "Electric vehicle charging stations")
         if tou or re.search(r"time of use|tou", low):
             return item("A-2", "tou", "Commercial, 5 kW and above (time of use)")
-        if re.search(r"less than\s*5|below\s*5|<\s*5", low):
+        if re.search(r"less than\s*5|below\s*5|<\s*5|up\s*to\s*5\s*kw", low):
             return item("A-2", "lt5kw", "Commercial, under 5 kW")
-        if re.search(r"5\s*kw\s*(&|and)?\s*above|exceeding\s*5|regular", low):
+        if re.search(r"5\s*kw\s*(&|and)?\s*above|exceeding\s*5\s*kw|regular", low):
             return item("A-2", "ge5kw", "Commercial, 5 kW and above")
         raise ValueError(f"commercial line {label!r}")
 
@@ -380,7 +390,7 @@ def canon_row(section: str, label: str, tou: str = "", group_hint: str | None = 
         if tou or re.search(r"time of use|tou", low):
             return item(code, "tou", f"{CLASSES[code].name} (time of use)")
         if n == "1":
-            if re.search(r"less than\s*5|<\s*5|\(a\)", low + s.lower()):
+            if re.search(r"less than\s*5|<\s*5|up\s*to\s*5\s*kw|\(a\)|1\s*a\)", low + " " + s.lower()):
                 return item(code, "lt5kw", "Bulk supply at 400/230 V, under 5 kW")
             return item(code, "ge5kw", "Bulk supply at 400 V, 5–500 kW")
         return item(code, "flat", CLASSES[code].name)
@@ -400,10 +410,23 @@ def canon_row(section: str, label: str, tou: str = "", group_hint: str | None = 
         return item("F", "seasonal", "Seasonal industrial supply")
     if s.startswith("G") or re.search(r"public lighting|street lighting", low):
         return item("G", "street", "Public lighting")
+    # railway traction is printed as I, J or H in different years: the label decides
+    if re.search(r"rail\s*w?a?y", low) or (s.startswith("I") and not re.search(r"colon", low)):
+        return item("I", "traction", "Railway traction")
     if s.startswith("H") or re.search(r"residential colon", low):
         return item("H", "colonies", "Residential colonies attached to industrial premises")
-    if s.startswith("I") or re.search(r"railway", low):
-        return item("I", "traction", "Railway traction")
+    if s.startswith("J") and not re.search(r"rawat|azad|ajk|kashmir", low):
+        # special contracts under the NEPRA (Supply of Power) Regulations 2015 (2019 -> 2021 prints)
+        m = re.match(r"J-?(\d)", s)
+        n = m.group(1) if m else ("1" if re.search(r"20\s*mw", low) else None)
+        if n is None:
+            raise ValueError(f"special contract line {label!r} under {section!r}")
+        code = f"J-{n}"
+        volt = "" if n == "1" else ("-11kv" if re.search(r"11\s*,?\s*33\s*kv|11\s*kv", low) else "-66kv")
+        vname = "" if n == "1" else (", 11/33 kV" if volt == "-11kv" else ", 66 kV and above")
+        if tou or re.search(r"time of use|tou", low):
+            return item(code, f"tou{volt}", f"{CLASSES[code].name}{vname} (time of use)")
+        return item(code, f"flat{volt}", f"{CLASSES[code].name}{vname}")
     if s.startswith("K") or s.startswith("J"):
         if re.search(r"rawat", low):
             return item("K-2", "rawat", "Special contract: Rawat Lab")
@@ -449,7 +472,8 @@ def check_schedule(rows: list[Row], where: str = "") -> list[Problem]:
     - residential slabs: within each group they are contiguous and ascending, and the
       unprotected rate rises (never falls) slab by slab; a protected slab is cheaper than the
       unprotected slab of the same units; lifeline is cheaper than protected
-    - time of use: every peak band has an off-peak band and peak > off-peak
+    - time of use: every peak band has an off-peak band and peak is not below off-peak (a flat
+      time-of-use rate is printed for some years, e.g. agricultural tube-wells)
     - no item appears twice
     """
     out: list[Problem] = []
@@ -461,7 +485,7 @@ def check_schedule(rows: list[Row], where: str = "") -> list[Problem]:
             out.append(Problem(where, f"{r.item_key} {r.tou or 'flat'} appears twice"))
         seen.add(k)
         by_key[k] = r
-        if r.variable is None and r.determined is None:
+        if r.variable is None and r.determined is None and not r.withheld:
             out.append(Problem(where, f"{r.item_key} {r.tou}: no variable charge"))
         for name, v, hi in (("variable", r.variable, 200), ("determined", r.determined, 200)):
             if v is not None and not (0 < v <= hi):
@@ -479,8 +503,8 @@ def check_schedule(rows: list[Row], where: str = "") -> list[Problem]:
                 continue
             for name in ("variable", "determined"):
                 p, o = getattr(r, name), getattr(off, name)
-                if p is not None and o is not None and not p > o:
-                    out.append(Problem(where, f"{key}: {name} peak {p} not above off-peak {o}"))
+                if p is not None and o is not None and p < o:
+                    out.append(Problem(where, f"{key}: {name} peak {p} below off-peak {o}"))
         if tou == "off_peak" and (key, "peak") not in by_key:
             out.append(Problem(where, f"{key}: off-peak without peak"))
     # residential slabs
@@ -517,6 +541,7 @@ class Sheet:
     id: str
     columns: list[str]
     lines: list[dict] = field(default_factory=list)   # {section, sr, label, tou, group, values: [...]}
+    withheld: dict = field(default_factory=dict)       # line number (1-based) -> columns left blank
 
 
 def sheet_rows(sheet: Sheet, company: str | None = None) -> list[Row]:
@@ -535,6 +560,7 @@ def sheet_rows(sheet: Sheet, company: str | None = None) -> list[Row]:
         r.fixed_per_kw = _num(vals.get("fixed_per_kw"))
         r.variable = _num(vals.get("variable"))
         r.determined = _num(vals.get(company)) if company and company in vals else _num(vals.get("determined"))
+        r.withheld = tuple(sheet.withheld.get(i, ()))
         rows.append(r)
     return rows
 
@@ -546,7 +572,10 @@ def sheets_of(doc: dict) -> dict[str, Sheet]:
     for sid, s in doc.get("sheets", {}).items():
         lines = [{"section": ln[0], "label": ln[1], "tou": ln[2], "group": ln[3] or None, "values": ln[4:]}
                  for ln in s["lines"]]
-        out[sid] = Sheet(sid, list(s["columns"]), lines)
+        withheld: dict = {}
+        for ln_no, col in s.get("withheld", []):
+            withheld.setdefault(int(ln_no), []).append(col)
+        out[sid] = Sheet(sid, list(s["columns"]), lines, withheld)
     return out
 
 
@@ -576,7 +605,9 @@ def schedules_of(doc: dict) -> list[Schedule]:
             except ValueError as exc:
                 problems.append(f"{a['sheet']}: {exc}")
                 continue
-            problems += [str(p) for p in check_schedule(rows, a["sheet"])]
+            # a check a printed (and confirmed) schedule fails on purpose: kept as printed (sheet "as_printed")
+            accepted = set(doc["sheets"][a["sheet"]].get("as_printed") or [])
+            problems += [str(p) for p in check_schedule(rows, a["sheet"]) if p.message not in accepted]
             for d in a["discos"]:
                 if canon_disco(d) != d:
                     problems.append(f"{n['id']}: unknown company {d!r}")

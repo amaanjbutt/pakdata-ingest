@@ -86,9 +86,10 @@ def records(manifest: dict, schedules: dict) -> list:
         out_rows += [TariffRec(s.notification_id, s.disco, s.effective_from, s.sheet, r) for r in s.rows]
         ns = notes.setdefault(s.notification_id, [])
         ns += [x for x in s.notes if x not in ns]
-    by_id = {n["id"]: n for n in schedules.get("notifications", [])}
+    by_id = {n["id"]: n for n in schedules.get("notifications", []) if not n.get("of")}
     recs: list = []
     listed = set()
+    docs = {d["id"]: d for d in manifest["documents"]}
     for d in manifest["documents"]:
         listed.add(d["id"])
         n = by_id.get(d["id"])
@@ -99,6 +100,20 @@ def records(manifest: dict, schedules: dict) -> list:
             date.fromisoformat(n["notified_on"]) if n else None,
             date.fromisoformat(n["effective_from"]) if n else None,
             n.get("amends") if n else None, bool(n), notes.get(d["id"], [])))
+    # a notification whose schedule changes on a later date (rates for July, for August-September and from
+    # October 2022 in one S.R.O.): each later step is its own row, '<id>@<YYYY-MM>', titled with its date
+    for n in schedules.get("notifications", []):
+        if not n.get("of"):
+            continue
+        d = docs.get(n["of"])
+        if d is None:
+            raise ValueError(f"{n['id']}: {n['of']} is not in the manifest")
+        eff = date.fromisoformat(n["effective_from"])
+        discos = sorted({c for a in n["applies"] for c in a["discos"]}, key=list(T.PAGES).index)
+        recs.append(NotificationRec(
+            n["id"], d["kind"], d.get("sro"), date.fromisoformat(d["listed_on"]) if d.get("listed_on") else None,
+            f"{d['title']} (rates from {eff.day} {eff:%B %Y})", d["url"], discos,
+            date.fromisoformat(n["notified_on"]), eff, n.get("amends"), True, notes.get(n["id"], [])))
     missing = sorted(set(by_id) - listed)
     if missing:
         raise ValueError(f"transcribed notifications not in the manifest: {', '.join(missing)}")
