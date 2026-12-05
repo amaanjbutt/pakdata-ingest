@@ -43,6 +43,12 @@ def _shell(title: str, body_html: str) -> str:
     return (
         f'<div style="font-family:system-ui,Segoe UI,Arial,sans-serif;max-width:560px;'
         f'margin:0 auto;color:#1a1a1a;line-height:1.55">'
+        # The logo mark and the name head every message (a PNG: mail apps drop SVG).
+        f'<p style="margin:0 0 22px"><a href="{settings.public_base_url}" '
+        f'style="color:#1a1a1a;text-decoration:none;font-weight:600;font-size:15px">'
+        f'<img src="{settings.public_base_url}/apple-touch-icon.png" width="28" height="28" alt="" '
+        f'style="vertical-align:middle;border:0;border-radius:6px;margin-right:8px">'
+        f'<span style="vertical-align:middle">{brand.NAME}</span></a></p>'
         f'<h1 style="font-size:20px;margin:0 0 16px">{title}</h1>{body_html}'
         f'<hr style="border:none;border-top:1px solid #e5e5e5;margin:28px 0 14px">'
         f'<p style="font-size:12px;color:#888">{brand.NAME} · '
