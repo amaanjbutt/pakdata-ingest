@@ -541,6 +541,13 @@ def build_scheduler() -> BlockingScheduler:
         sched.add_job(fn, trigger=CronTrigger(**cron, timezone=settings.timezone), id=fn.__name__, name=fn.__name__)
         log.info("scheduled %-22s cron=%s", fn.__name__, label)
 
+    # weekly search and analytics report (scripts/search_report.py): Search Console, GA4, Bing, Core Web
+    # Vitals, PageSpeed and Clarity, mailed to ALERT_EMAIL_TO on Monday morning (docs/analytics.md)
+    sched.add_job(search_report_job, trigger=CronTrigger(day_of_week="mon", hour=8, minute=30,
+                                                         timezone=settings.timezone),
+                  id="search_report", name="search_report")
+    log.info("scheduled %-22s cron=Mondays 08:30", "search_report")
+
     # whole-dataset files (CSV + Excel per dataset) to R2 for the Data pass / Pro / Business — only
     # datasets whose rows changed are rewritten (scripts/bulk_files.py)
     sched.add_job(bulk_files_job, trigger=CronTrigger(hour=3, minute=20, timezone=settings.timezone),
@@ -586,6 +593,20 @@ def health_email_job() -> None:
     except Exception as exc:  # noqa: BLE001
         log.exception("daily health email failed")
         alerting.alert("daily health email failed", str(exc)[:500])
+
+
+def search_report_job() -> None:
+    from scripts import search_report
+    try:
+        r = search_report.run(email=True)
+        log.info("search_report: %s flag(s), %d source(s) failed, %d skipped, emailed=%s",
+                 r["flags"], len(r["errors"]), len(r["skipped"]), r["emailed"])
+        if r["errors"] or not r["emailed"]:
+            alerting.alert("weekly search report incomplete",
+                           f"failed: {r['errors']}; emailed: {r['emailed']}"[:500])
+    except Exception as exc:  # noqa: BLE001 — must not kill the scheduler
+        log.exception("search_report failed")
+        alerting.alert("weekly search report failed", str(exc)[:500])
 
 
 def offsite_backup_job() -> None:
