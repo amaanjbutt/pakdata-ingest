@@ -59,7 +59,7 @@ def _shell(title: str, body_html: str) -> str:
 def send_api_key_email(to: str, api_key: str, *, plan: str = "free") -> bool:
     """Deliver a newly-issued API key with a short getting-started nudge."""
     body = (
-        f'<p>Welcome to {brand.NAME} — your <b>{plan}</b> account is ready.</p>'
+        f'<p>Welcome to {brand.NAME}. Your <b>{plan}</b> account is ready.</p>'
         f'<p>Here is your API key. Keep it secret; it is shown only once.</p>'
         f'<pre style="background:#f5f5f3;border:1px solid #e5e5e5;padding:12px 14px;'
         f'border-radius:6px;font-size:13px;overflow-x:auto">{api_key}</pre>'

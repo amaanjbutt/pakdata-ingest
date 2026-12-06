@@ -100,7 +100,7 @@ class CostOfLivingJob(IngestionJob):
             """INSERT INTO series (id, module, name, description, unit, frequency, source, tier, is_active)
                VALUES (%s, 'prices', %s, %s, 'index', 'weekly', 'PBS', 'basic', true)
                ON CONFLICT (id) DO UPDATE SET description = EXCLUDED.description, is_active = true""",
-            (sid, f"Cost of Living Index — {label}", desc),
+            (sid, f"Cost of Living Index: {label}", desc),
         )
 
     def _upsert(self, obs: list[tuple]) -> int:

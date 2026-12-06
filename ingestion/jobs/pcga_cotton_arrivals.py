@@ -118,7 +118,7 @@ CATALOG = [
     dict(id="agriculture.cotton.sales", name="Cotton bales sold by ginners", unit="bales", max_value=2e7,
          dimensions={**_LEVELS, "buyer": ["all", "textile_mills", "exporters", "tcp"]},
          description=f"Bales sold since the season began by buyer (dimension buyer: all, textile_mills, "
-                     f"exporters — exporters and traders —, tcp — Trading Corporation of Pakistan), {_G}.", **_C),
+                     f"exporters (exporters and traders), tcp (Trading Corporation of Pakistan)), {_G}.", **_C),
     dict(id="agriculture.cotton.unsold_stock", name="Unsold cotton stock at ginning factories", unit="bales",
          max_value=1e7, description=f"Pressed bales still unsold at the factories, {_G}.", **_C),
     dict(id="agriculture.cotton.unginned_stock", name="Unginned cotton stock at ginning factories",

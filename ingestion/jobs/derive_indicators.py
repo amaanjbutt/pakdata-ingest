@@ -265,13 +265,13 @@ def cpi_yoy(i: dict) -> Points:
 
 
 SPECS: list[Spec] = [
-    Spec("inflation.cpi.national.yoy.long", "CPI inflation (national, YoY) — long history since 1965",
+    Spec("inflation.cpi.national.yoy.long", "CPI inflation (national, YoY), long history since 1965",
          "prices", "percent", "monthly",
          "Spliced: PBS national CPI YoY where published (Jul-2017 →), else SBP's base-2015-16 national CPI "
          "YoY (Jul-2016 →), else SBP's historical general CPI YoY (1965 → Apr-2020). One continuous series; "
          "base years differ across the splice points.",
          CPI_YOY, cpi_yoy, (-30, 60)),
-    Spec("rates.policy.history", "SBP policy rate — month-end, since 1956",
+    Spec("rates.policy.history", "SBP policy rate, month-end, since 1956",
          "fixed-income", "percent", "monthly",
          "The policy rate in effect at each month-end: SBP's reverse repo rate (the policy rate) until the "
          "interest-rate corridor of 25-May-2015, the policy (target) rate since.",
@@ -320,9 +320,9 @@ SPECS: list[Spec] = [
          ["reserves.total_sbp_reserves", "bop.imports_goods_services_total"],
          lambda i: ratio_to_trailing_mean(i["reserves.total_sbp_reserves"], i["bop.imports_goods_services_total"], 3),
          (0, 24)),
-    Spec("remittances.total.12m", "Workers' remittances — 12-month rolling total",
+    Spec("remittances.total.12m", "Workers' remittances, 12-month rolling total",
          "external", "usd_mn", "monthly",
-         "Sum of the latest 12 consecutive months of workers' remittances (US$ million) — the annualised "
+         "Sum of the latest 12 consecutive months of workers' remittances (US$ million): the annualised "
          "inflow, free of Ramadan/Eid seasonality.",
          ["remittances.total"], lambda i: rolling_sum_months(i["remittances.total"], 12), (0, 1e6)),
     Spec("energy.fuel.petrol.usd", "Petrol price in US dollars (per litre)",
@@ -346,18 +346,18 @@ SPECS: list[Spec] = [
 ]
 
 _FUND_CATEGORIES = {
-    "money_market": ("Money Market", "d30", "Money-market funds — median 30-day annualised return",
+    "money_market": ("Money Market", "d30", "Money-market funds: median 30-day annualised return",
                      "Median, across conventional money-market funds, of each fund's latest MUFAP 30-day "
                      "return (annualised, as MUFAP publishes it) in the week; weeks with <5 funds skipped."),
     "shariah_money_market": ("Shariah Compliant Money Market", "d30",
-                             "Shariah money-market funds — median 30-day annualised return",
+                             "Shariah money-market funds: median 30-day annualised return",
                              "Median, across Shariah-compliant money-market funds, of each fund's latest MUFAP "
                              "30-day annualised return in the week."),
-    "income": ("Income", "d30", "Income funds — median 30-day annualised return",
+    "income": ("Income", "d30", "Income funds: median 30-day annualised return",
                "Median, across income funds, of each fund's latest MUFAP 30-day annualised return in the week."),
-    "equity": ("Equity", "d365", "Equity funds — median 1-year return",
+    "equity": ("Equity", "d365", "Equity funds: median 1-year return",
                "Median, across conventional equity funds, of each fund's latest MUFAP 365-day return in the week."),
-    "shariah_equity": ("Shariah Compliant Equity", "d365", "Shariah equity funds — median 1-year return",
+    "shariah_equity": ("Shariah Compliant Equity", "d365", "Shariah equity funds: median 1-year return",
                        "Median, across Shariah-compliant equity funds, of each fund's latest MUFAP 365-day return."),
 }
 for slug, (cat, col, name, method) in _FUND_CATEGORIES.items():
@@ -375,7 +375,7 @@ def city_specs(cities: list[str]) -> list[Spec]:
     for city in sorted(cities):
         label = "National" if city == "national" else city.replace("_", " ").title()
         key = f"spi:{city}"
-        out.append(Spec(f"prices.essentials_inflation.{city}", f"Essential-goods inflation (YoY) — {label}",
+        out.append(Spec(f"prices.essentials_inflation.{city}", f"Essential-goods inflation (YoY): {label}",
                         "prices", "percent", "weekly",
                         f"Weekly year-on-year inflation of the PBS SPI essential-items basket for {label}: the "
                         f"geometric mean, over items priced in both weeks (at least 15), of each item's price vs "
@@ -414,7 +414,7 @@ def basket_specs(cities: list[str]) -> list[Spec]:
     for city in sorted(cities):
         label = "National" if city == "national" else city.replace("_", " ").title()
         key = f"spi:{city}"
-        out.append(Spec(f"prices.grocery_basket.{city}", f"Monthly grocery basket cost — {label}",
+        out.append(Spec(f"prices.grocery_basket.{city}", f"Monthly grocery basket cost: {label}",
                         "prices", "pkr", "weekly",
                         f"Weekly cost in rupees of an illustrative monthly household grocery basket at PBS SPI "
                         f"prices for {label}: {_BASKET_TEXT}. Sum of quantity x that week's price; an item missing "

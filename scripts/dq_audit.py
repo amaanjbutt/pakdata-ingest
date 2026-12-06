@@ -912,10 +912,9 @@ def _exact_slip(value: float, prev: float, nxt: float | None) -> bool:
 
 def note_for(detector: str, value: float, context: dict, publisher: str, evidence: str | None) -> str | None:
     """Public note text for a finding confirmed as published, or None when it doesn't merit
-    one (ordinary lumpy moves). Pure."""
+    one (ordinary lumpy moves). Pure. Public copy: what the reader needs, never how it was
+    checked or where it was fetched (the evidence stays in observation_notes.evidence)."""
     where = f"As published by {publisher}"
-    if evidence and evidence.startswith("easydata:"):
-        where += f" (EasyData {evidence.split(':', 1)[1]})"
     if detector == "spike_level":
         prev, nxt = context.get("prev"), context.get("next")
         if not prev or not value:
@@ -924,11 +923,11 @@ def note_for(detector: str, value: float, context: dict, publisher: str, evidenc
         if ratio < 100:
             return None
         direction = "above" if abs(value) > abs(prev) else "below"
-        text = f"{where}, re-checked at the source. About {_times(ratio)} times {direction} the periods either side ({prev:g} and {nxt:g})"
+        text = f"{where}. About {_times(ratio)} times {direction} the periods either side ({prev:g} and {nxt:g})"
         return text + (", which suggests a unit slip in the source's figure for this period." if _exact_slip(value, prev, nxt)
                        else ".")
     if detector == "out_of_range":
-        return f"{where}, re-checked at the source. Unusual for a percentage measure."
+        return f"{where}. Unusual for a percentage measure."
     return None
 
 

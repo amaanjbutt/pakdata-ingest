@@ -172,7 +172,7 @@ def _rows_river_sites(cur) -> list[tuple]:
     for s in SITES:
         if s.name not in series:
             continue
-        out.append(("river_site", s.name, f"{s.name} — {s.river} river flow", f"{s.kind.capitalize()} · {s.province}",
+        out.append(("river_site", s.name, f"{s.name}: {s.river} river flow", f"{s.kind.capitalize()} · {s.province}",
                     f"/series/{series[s.name]}", 3.0,
                     _hay(s.name, s.river, s.kind, *s.aliases, "river flow inflow outflow cusecs dam barrage water")))
     return out
@@ -189,7 +189,7 @@ def _rows_mandi(cur) -> list[tuple]:
     out = []
     for crop, c in crops.items():
         where = " and ".join(sorted(c["provinces"]))
-        out.append(("mandi_crop", crop, f"{c['name']} — mandi rates", f"Wholesale prices · {where}",
+        out.append(("mandi_crop", crop, f"{c['name']}: mandi rates", f"Wholesale prices · {where}",
                     f"/mandi/{crop}", 4.0, _hay(*c["words"], c["cat"], "mandi wholesale price rate")))
     cur.execute("SELECT slug, coalesce(display_name, name), name, province, coalesce(region, province), is_major "
                 "FROM agri_markets")

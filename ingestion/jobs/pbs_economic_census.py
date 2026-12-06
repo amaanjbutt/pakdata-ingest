@@ -48,7 +48,7 @@ _PROVINCE_NAMES = {"pakistan": None, "punjab": "Punjab", "sindh": "Sindh", "kpk"
                    "islamabad": "Islamabad", "ict": "Islamabad"}
 
 _C = dict(module="regional", frequency="census", source="PBS", source_url=SOURCE_URL, min_value=0, max_value=1e8)
-_D = "by PSIC section (dimension `sector`), for Pakistan, each province and every district — Economic Census 2023"
+_D = "by PSIC section (dimension `sector`), for Pakistan, each province and every district, from the Economic Census 2023"
 CATALOG = [
     dict(id="regional.econ_census.establishments", name="Establishments (Economic Census 2023)", unit="count",
          description=f"Number of establishments {_D}.", **_C),

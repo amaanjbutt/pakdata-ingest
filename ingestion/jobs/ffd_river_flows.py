@@ -84,10 +84,10 @@ CATALOG = [
          unit="cusecs", min_value=0, max_value=2e6,
          dimensions={"site": _SITES, "measure": ["inflow", "outflow"]},
          description=f"Water flowing into (inflow) and out of (outflow) each of the {len(_SITES)} gauging "
-                     f"stations on the Indus, Kabul, Jhelum, Chenab, Ravi and Sutlej — Tarbela, Kalabagh, "
+                     f"stations on the Indus, Kabul, Jhelum, Chenab, Ravi and Sutlej (Tarbela, Kalabagh, "
                      f"Chashma, Taunsa, Guddu, Sukkur, Kotri, Nowshera, Mangla, Rasul, Marala, Khanki, "
                      f"Qadirabad, Chiniot Bridge, Trimmu, Panjnad, Jassar, Shahdara, Balloki, Sidhnai, Ganda "
-                     f"Singh Wala, Sulemanki and Islam — in cusecs (cubic feet per second), {_G}. Dimensions "
+                     f"Singh Wala, Sulemanki and Islam), in cusecs (cubic feet per second), {_G}. Dimensions "
                      f"site, river, measure (inflow | outflow). For a barrage, inflow is the river upstream "
                      f"and outflow what passes downstream after the canals draw off.", **_C),
     dict(id="water.ffd.reservoir_level", name="Tarbela and Mangla reservoir level (FFD, 06:00)",

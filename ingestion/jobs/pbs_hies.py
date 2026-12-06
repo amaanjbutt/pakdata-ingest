@@ -34,18 +34,18 @@ _Q = "by quintile (dimension `quintile`, 1 = poorest; `all` = every household) a
 CATALOG = [
     dict(id="regional.hies.household_size", name="Average household size (HIES)", unit="persons", min_value=0,
          max_value=20, description="Average persons per household, Pakistan (urban / rural, dimension `locality`) and "
-                                   "by province (dimension `province`) — HIES 2018-19 and 2024-25.", **_C),
+                                   "by province (dimension `province`), from HIES 2018-19 and 2024-25.", **_C),
     dict(id="regional.hies.earners_per_household", name="Average earners per household (HIES)", unit="persons",
          min_value=0, max_value=10, description="Average income earners per household, Pakistan (urban / rural) "
-                                                "and by province — HIES 2018-19 and 2024-25.", **_C),
+                                                "and by province, from HIES 2018-19 and 2024-25.", **_C),
     dict(id="regional.hies.household_income", name="Average monthly household income (HIES)", unit="pkr",
-         min_value=0, max_value=10e6, description=f"Average monthly household income in rupees, {_Q} — HIES.", **_C),
+         min_value=0, max_value=10e6, description=f"Average monthly household income in rupees, {_Q}, from HIES.", **_C),
     dict(id="regional.hies.household_consumption", name="Average monthly household consumption expenditure (HIES)",
          unit="pkr", min_value=0, max_value=10e6,
-         description=f"Average monthly household consumption expenditure in rupees, {_Q} — HIES.", **_C),
+         description=f"Average monthly household consumption expenditure in rupees, {_Q}, from HIES.", **_C),
     dict(id="regional.hies.consumption_per_capita", name="Monthly consumption expenditure per person (HIES)",
          unit="pkr", min_value=0, max_value=10e6,
-         description=f"Average monthly consumption expenditure per person in rupees, {_Q} — HIES.", **_C),
+         description=f"Average monthly consumption expenditure per person in rupees, {_Q}, from HIES.", **_C),
 ]
 
 # The first sentence is what the series page and search results lead with; the declared

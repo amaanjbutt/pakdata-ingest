@@ -121,7 +121,7 @@ LABEL_FIXES: dict[str, tuple[str, str]] = {
 
 # Tables whose labels carry footnote numbers glued to the last word ("PSEs non-guaranteed debt1")
 FOOTNOTED = {"TS_GP_ED_PKEDLSER_Q"}
-_FOOTNOTE = re.compile(r"(?<=[a-z'])[1-9](?=$| —| \()")
+_FOOTNOTE = re.compile(r"(?<=[a-z'])[1-9](?=$| —| ·| \()")
 
 
 def _code_key(code: str) -> tuple[str, int]:
@@ -140,7 +140,7 @@ def section_labels(easydata_key: str, leaf: str = "") -> list[str]:
             if _code_key(lo)[0] == k[0] and _code_key(lo) <= k <= _code_key(hi)]
     hits.sort(key=lambda h: _code_key(h[1])[1] - _code_key(h[0])[1], reverse=True)  # widest first
     # the series' own heading ("Long term (> 1 year )", "PSEs non-guaranteed debt1") isn't repeated
-    own = _FOOTNOTE.sub("", leaf.split(" — ")[0]).strip().lower()
+    own = _FOOTNOTE.sub("", re.split(r" (?:—|·) ", leaf)[0]).strip().lower()
     out: list[str] = []
     for _, _, label in hits:
         if not own.startswith(label.lower()) and label not in out:

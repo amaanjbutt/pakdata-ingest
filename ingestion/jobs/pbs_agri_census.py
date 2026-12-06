@@ -40,7 +40,7 @@ PROVINCES = {"KHYBER PAKHTUNKHWA": "Khyber Pakhtunkhwa", "PUNJAB": "Punjab", "SI
 ANIMALS = ["cattle", "buffaloes", "sheep", "goats", "camels", "horses", "mules", "asses", "yak/dzo/dzomo"]
 
 _C = dict(module="regional", frequency="census", source="PBS", source_url=SOURCE_URL, min_value=0, max_value=1e9)
-_G = "for each province and district — Agricultural Census 2024 (sample-weighted estimates)"
+_G = "for each province and district, from the Agricultural Census 2024 (sample-weighted estimates)"
 CATALOG = [
     dict(id="regional.agri_census.livestock", name="Livestock population (Agricultural Census 2024)",
          unit="count", description=f"Number of animals by type (dimension `animal`), {_G}.", **_C),

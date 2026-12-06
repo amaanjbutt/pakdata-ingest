@@ -55,8 +55,8 @@ CATALOG = [
          max_value=2e8, dimensions={"level": ["total", "cargo_type", "terminal", "commodity"], "direction": _DIR,
                                     "cargo": ["dry", "liquid", "containers", "dry_and_liquid"]},
          description=f"Tonnes of cargo handled at Port Qasim, {_FYS}: the grand total with containers (level "
-                     f"total), by cargo type (level cargo_type, dimension cargo: dry, liquid, containers — their "
-                     f"weight —, dry_and_liquid with direction import / export), by terminal (level terminal, "
+                     f"total), by cargo type (level cargo_type, dimension cargo: dry, liquid, containers (their "
+                     f"weight), dry_and_liquid with direction import / export), by terminal (level terminal, "
                      f"dimension terminal) and by terminal, commodity and direction (level commodity). The latest "
                      f"year is provisional; PQA's own totals are as printed.", **_C),
     dict(id="ports.qasim.ships_annual", name="Ships handled at Port Qasim (fiscal year)", unit="count",

@@ -298,7 +298,7 @@ def humanize_ccs(leaf: str | None) -> tuple[str, str] | None:
     if not q:
         return None
     subject = where if where else "Pakistan"
-    name = f"{subject} — consumer confidence: {q} (share of {pol} responses, %)"
+    name = f"{subject} · consumer confidence: {q} (share of {pol} responses, %)"
     desc = (f"SBP-IBA Consumer Confidence Survey, question Q{qn} (“{q}”): the share of "
             f"respondents{' in ' + where if where else ''} giving a {pol} answer, in percent, monthly. "
             "SBP classes answers as positive (favourable) or negative (unfavourable); for price, "
@@ -315,7 +315,7 @@ _APP_DEP_RE = re.compile(
 
 def expand_sbp_jargon(name: str) -> str:
     s = name
-    m = _APP_DEP_RE.match(s.split(" \u2014 ")[0])
+    m = _APP_DEP_RE.match(re.split(r" (?:\u2014|·) ", s)[0])
     if m:
         basis = "average rate" if m.group(1).lower() == "average" else "month-end rate"
         base = "Rupee" if m.group(2).lower().startswith("pak") else "US dollar"
@@ -325,16 +325,16 @@ def expand_sbp_jargon(name: str) -> str:
     s = re.sub(r"^BOP\s*-\s*|^BOP\s+(?=[A-Z])", "Balance of payments: ", s)
     s = s.replace("n.i.e.", "not included elsewhere")
     # trailing debit / credit / net markers (SBP BOP convention)
-    s = re.sub(r"\s*-\s*(?:dr|Dr|DR)(?=\s*(?:\u2014|$))", " (debit)", s)
-    s = re.sub(r"\s*-\s*(?:cr|Cr|CR)(?=\s*(?:\u2014|$))", " (credit)", s)
-    s = re.sub(r"\s*-\s*Net(?=\s*(?:\u2014|$))", " (net)", s)
+    s = re.sub(r"\s*-\s*(?:dr|Dr|DR)(?=\s*(?:\u2014|·|$))", " (debit)", s)
+    s = re.sub(r"\s*-\s*(?:cr|Cr|CR)(?=\s*(?:\u2014|·|$))", " (credit)", s)
+    s = re.sub(r"\s*-\s*Net(?=\s*(?:\u2014|·|$))", " (net)", s)
     if re.match(r"^(LCY|FCY) fin\. (assets|liabilities)_", s):
         s = re.sub(r"^LCY fin\. ", "SBP local-currency financial ", s)
         s = re.sub(r"^FCY fin\. ", "SBP foreign-currency financial ", s)
         s = (s.replace("Cr. to", "credit to").replace("Conv. banks", "conventional banks").replace("Isl. banks", "Islamic banks")
                .replace("& FI", "& financial institutions").replace("_LT_", ", long-term, ")
                .replace("_ST_", ", short-term, "))
-        s = re.sub(r"\s*_\s*", " \u2014 ", s, count=1)
+        s = re.sub(r"\s*_\s*", " · ", s, count=1)
         s = s.replace("_", ", ")
     s = re.sub(r"^CAR\s+", "Capital adequacy ratio (CAR) ", s)
     s = re.sub(r"^NBFI\s+", "Non-bank financial institutions (NBFI): ", s)
@@ -346,7 +346,7 @@ def expand_sbp_jargon(name: str) -> str:
 def compose_name(leaf: str | None, dataset_label: str | None) -> str:
     """A short, clear name: the cleaned leaf, plus a short dataset category ONLY
     when the leaf is brief/generic and the category adds genuinely new words —
-    so 'Nigeria' becomes 'Nigeria — Import Payments by Country' but a already-
+    so 'Nigeria' becomes 'Nigeria · Import Payments by Country' but a already-
     descriptive leaf stays as-is (no verbose, redundant tails)."""
     ccs = humanize_ccs(leaf)
     if ccs:
@@ -361,7 +361,7 @@ def compose_name(leaf: str | None, dataset_label: str | None) -> str:
     redundant = (not dst) or dst <= lft or (len(dst & lft) / max(len(dst), 1)) >= 0.5
     words = len(re.findall(r"\S+", lf))
     if words <= 5 and not redundant:
-        cand = f"{lf} — {ds}"
+        cand = f"{lf} · {ds}"
         if len(cand) <= 90:
             return expand_sbp_jargon(cand)
     return expand_sbp_jargon(lf)
@@ -379,7 +379,7 @@ def compose_description(raw_desc: str | None, leaf: str | None, dataset_label: s
         return d
     raw_leaf, raw_ds = _strip_html(leaf), _strip_html(dataset_label)
     if raw_ds and raw_leaf:
-        return f"{raw_leaf} — from the State Bank of Pakistan’s “{raw_ds}” dataset."
+        return f"{raw_leaf}, from the State Bank of Pakistan’s “{raw_ds}” dataset."
     return raw_leaf or d
 
 

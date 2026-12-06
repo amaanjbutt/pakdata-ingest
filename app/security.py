@@ -309,7 +309,7 @@ def _consume_credit(caller: Caller) -> None:
     if row is None:
         exc = HTTPException(
             status_code=402,
-            detail=f"this month's 500 calls are used up — they reset on the 1st, or upgrade at {brand.SITE_HOST}/pricing",
+            detail=f"this month's 500 calls are used up; they reset on the 1st, or upgrade at {brand.SITE_HOST}/pricing",
         )
         exc.error_code = "credits_exhausted"  # surfaced by the envelope handler
         raise exc
@@ -446,7 +446,7 @@ def _enforce_rate_limit(request: Request, caller: Caller) -> None:
     if int(day_count) > caller.limits.per_day:
         exc = HTTPException(
             status_code=429,
-            detail=(f"daily limit of {caller.limits.per_day:,} calls reached — it resets at 00:00 UTC"
+            detail=(f"daily limit of {caller.limits.per_day:,} calls reached; it resets at 00:00 UTC"
                     + (f", or upgrade at {brand.SITE_HOST}/pricing" if caller.plan in ("free", "developer")
                        else "")),
             headers={"Retry-After": str(_seconds_to_utc_midnight())},
@@ -487,7 +487,7 @@ def take_download(caller: Caller) -> dict:
         r.decr(key)
         exc = HTTPException(
             status_code=429,
-            detail=(f"today's {cap} free downloads are used — they reset at 00:00 UTC; every paid plan "
+            detail=(f"today's {cap} free downloads are used; they reset at 00:00 UTC; every paid plan "
                     "(from $19 a month, cancel any time) downloads without a limit"),
             headers={"Retry-After": str(_seconds_to_utc_midnight())},
         )

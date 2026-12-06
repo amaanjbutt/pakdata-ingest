@@ -35,18 +35,18 @@ SOURCE_URL = URL
 
 # PSO product label -> (series id, name)
 PRODUCTS = {
-    "PREMIER EURO 5": ("energy.fuel.petrol", "Petrol (motor spirit) — PSO retail price"),
-    "HI-CETANE DIESEL EURO 5": ("energy.fuel.diesel", "High-speed diesel — PSO retail price"),
-    "SKO": ("energy.fuel.kerosene", "Kerosene oil (SKO) — PSO retail price"),
-    "LDO": ("energy.fuel.ldo", "Light diesel oil (LDO) — PSO retail price"),
-    "JP-1": ("energy.fuel.jp1", "Jet fuel (JP-1) — PSO price"),
-    "E10 GASOLINE": ("energy.fuel.e10", "E10 gasoline — PSO retail price"),
+    "PREMIER EURO 5": ("energy.fuel.petrol", "Petrol (motor spirit), PSO retail price"),
+    "HI-CETANE DIESEL EURO 5": ("energy.fuel.diesel", "High-speed diesel, PSO retail price"),
+    "SKO": ("energy.fuel.kerosene", "Kerosene oil (SKO), PSO retail price"),
+    "LDO": ("energy.fuel.ldo", "Light diesel oil (LDO), PSO retail price"),
+    "JP-1": ("energy.fuel.jp1", "Jet fuel (JP-1), PSO price"),
+    "E10 GASOLINE": ("energy.fuel.e10", "E10 gasoline, PSO retail price"),
 }
 CATALOG = [
     dict(id=sid, module="energy", name=name, unit="pkr_per_litre", frequency="irregular",
          source="PSO", source_url=SOURCE_URL, min_value=10, max_value=2000,
          description=f"{name}, rupees per litre, effective from each date until the next price "
-                     "change. From Pakistan State Oil's POL price archive (May 2006 →).")
+                     "change. Published by Pakistan State Oil; history from May 2006.")
     for sid, name in PRODUCTS.values()
 ]
 

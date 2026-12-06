@@ -390,7 +390,7 @@ CATALOG = [
                                     "cargo": CARGO_TYPES},
          description="Tonnes of cargo discharged (import) and loaded (export) at Karachi Port in the 24 hours to "
                      "07:30, by direction (dimension direction) and by cargo type (level cargo_type, dimension "
-                     "cargo: general — general cargo including containers —, bulk, dry — the two together —, "
+                     "cargo: general (general cargo including containers), bulk, dry (the two together), "
                      "liquid; from November 2026 also containers and break_bulk), commodity or wharf (level "
                      "commodity, terminal; from November 2026). Daily since July 2020: Karachi Port Trust's "
                      "tonnage report, rounded to the nearest 1,000 t, until November 2026; its daily tonnage "
@@ -408,8 +408,8 @@ CATALOG = [
                      "sum of its daily container reports since. Dated the last day of the month.", **_C),
     dict(id="ports.karachi.ships_scheduled", name="Ships in Karachi Port's shipping programme", unit="count",
          max_value=500, dimensions={"level": ["total", "vessel_type"], "direction": _DIR},
-         description="Ships listed in Karachi Port Trust's daily shipping programme — expected or waiting to "
-                     "berth — by the direction of their cargo and by vessel type (wheat, tanker, container ship, "
+         description="Ships listed in Karachi Port Trust's daily shipping programme (expected or waiting to "
+                     "berth), by the direction of their cargo and by vessel type (wheat, tanker, container ship, "
                      "clinkers …), each day from November 2026.", **_C),
     dict(id="ports.karachi.cargo_scheduled", name="Cargo in Karachi Port's shipping programme", unit="metric ton",
          max_value=5e7, dimensions={"level": ["total", "commodity"], "direction": _DIR},

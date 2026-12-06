@@ -707,7 +707,7 @@ CATALOG = [
          max_value=2e6, dimensions={"level": ["total", "commodity", "terminal"], "direction": _DIR},
          description=f"Tonnes of cargo loaded and unloaded at Port Qasim's berths in the 24 hours to 08:00, by "
                      f"direction (dimension direction: all, import, export) and by commodity or terminal (dimension "
-                     f"level: total, commodity — with commodity —, terminal — with terminal), {_AT}. Containers "
+                     f"level: total, commodity (with commodity), terminal (with terminal)), {_AT}. Containers "
                      f"and LNG are counted in their own series.", **_C),
     dict(id="ports.qasim.containers_handled", name="Port Qasim containers handled (TEUs, 24 hours)", unit="teu",
          max_value=2e5, dimensions={"level": ["total", "terminal"], "direction": _DIR},
@@ -724,7 +724,7 @@ CATALOG = [
     dict(id="ports.qasim.ships_at_anchorage", name="Ships waiting at Port Qasim's outer anchorage", unit="count",
          max_value=500, dimensions={"level": ["total", "commodity", "loading_country"], "direction": _DIR},
          description=f"Ships waiting at Port Qasim's outer anchorage for a berth, by direction of their cargo and by "
-                     f"commodity or loading country (dimension level: total, commodity, loading_country — with "
+                     f"commodity or loading country (dimension level: total, commodity, loading_country (with "
                      f"country), {_AT}. A ship with two cargoes counts once in the total.", **_C),
     dict(id="ports.qasim.cargo_at_anchorage", name="Cargo waiting at Port Qasim's outer anchorage",
          unit="metric ton", max_value=2e7,

@@ -156,7 +156,7 @@ CATALOG = [
          dimensions={"site": ["Tarbela", "Mangla", "Nowshera", "Marala", "Kotri"], "measure": ["inflow", "outflow"]},
          description=f"Daily mean flow in cusecs (cubic feet per second) {_G}: Indus inflow and outflow at "
                      f"Tarbela, Kabul inflow at Nowshera, Jhelum inflow and outflow at Mangla, Chenab inflow "
-                     f"at Marala, and the escapage below Kotri barrage (outflow — the Indus water reaching "
+                     f"at Marala, and the escapage below Kotri barrage (outflow: the Indus water reaching "
                      f"the sea; April 2017 → January 2023 and October 2023 →). Dimensions site, river, measure.", **_C),
     dict(id=LEVEL, name="Tarbela and Mangla reservoir level (WAPDA)", unit="ft", min_value=1000, max_value=1600,
          dimensions={"site": ["Tarbela", "Mangla"]},
@@ -165,14 +165,14 @@ CATALOG = [
     dict(id=SYSTEM, name="Indus river system inflow at the rim stations (WAPDA)", unit="cusecs",
          min_value=0, max_value=2e6,
          dimensions={"measure": ["current", "last_year", "ten_year_average"]},
-         description=f"The four rim-station inflows summed — Indus at Tarbela, Kabul at Nowshera, Jhelum at "
-                     f"Mangla, Chenab at Marala — in cusecs, {_G}. Dimension measure: current (that day), "
+         description=f"The four rim-station inflows summed (Indus at Tarbela, Kabul at Nowshera, Jhelum at "
+                     f"Mangla, Chenab at Marala), in cusecs, {_G}. Dimension measure: current (that day), "
                      f"last_year (the same day a year earlier, as WAPDA printed it alongside) and "
                      f"ten_year_average (WAPDA's average for that day over the previous ten years).", **_C),
     dict(id=TEMP, name="Tarbela catchment temperatures (WAPDA)", unit="celsius", min_value=-40, max_value=55,
          dimensions={"station": list(water_pk.CATCHMENT_STATIONS), "measure": ["max", "min"]},
          description="Daily maximum and minimum air temperature (°C) at seven weather stations in the "
-                     "catchment of Tarbela dam — Skardu, Besham, Tarbela, Phulra, Daggar, Shinkiari and Oghi — "
+                     "catchment of Tarbela dam (Skardu, Besham, Tarbela, Phulra, Daggar, Shinkiari and Oghi), "
                      "whose snow and glacier melt drives the Indus inflow, as tracked by WAPDA, April 2017 to "
                      "19 December 2024. Dimensions station, measure (max | min).",
          **{**_C, "source_url": PAGE_URL}),
