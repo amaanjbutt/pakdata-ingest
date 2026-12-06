@@ -3,9 +3,25 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 
 _CONFIG_PATH = os.path.join(os.path.dirname(__file__), "easydata_series.json")
+
+# SBP's own descriptions sometimes point at a file on its site ("For details on the questions; please refer to
+# https://…pdf", "The details of country wise revisions are available at: http://…pdf"). The catalog says what
+# a series is; links to the publisher's files are not public copy (docs/decisions.md, 2026-11-13).
+_LINK_SENTENCE = re.compile(r"\s*(?:For details on the questions;? please refer to|The details of country[- ]wise "
+                            r"revisions are available at:?)\s*\S+", re.I)
+_URL = re.compile(r"\s*(?:https?://|www\.)\S+")
+_REMITTER = re.compile(r"\.?\s+Data is based on original country of remitter from July; ?2019\.?")
+
+
+def public_description(text: str) -> str:
+    """SBP's series description without links to its files. Pure."""
+    text = _REMITTER.sub(". From July 2019, by the remitter's original country.", text or "")
+    text = _URL.sub("", _LINK_SENTENCE.sub("", text))
+    return re.sub(r"\s{2,}", " ", text).strip()
 
 
 @dataclass(frozen=True)
@@ -46,7 +62,7 @@ def load_series(include_merged: bool = False) -> list[EasyDataSeries]:
                 id=s["id"],
                 module=s["module"],
                 name=s["name"],
-                description=s.get("description", ""),
+                description=public_description(s.get("description", "")),
                 unit=s.get("unit", ""),
                 frequency=s["frequency"],
                 source=s.get("source", "SBP"),
