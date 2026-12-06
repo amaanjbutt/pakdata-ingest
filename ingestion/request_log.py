@@ -157,6 +157,9 @@ def rollup(d: date | None = None) -> dict:
                    ON CONFLICT (user_id, day) DO UPDATE
                      SET requests = GREATEST(usage_daily.requests, EXCLUDED.requests)""", p)
             users = cur.rowcount
+            # plans and limits: refusals kept 90 days, per-day use a year (docs/decisions.md 2026-12-06)
+            cur.execute("DELETE FROM plan_events WHERE ts < now() - interval '90 days'")
+            cur.execute("DELETE FROM plan_usage WHERE day < CURRENT_DATE - 366")
         conn.commit()
     today = datetime.now(timezone.utc).date()
     for i in range(0, 3):
