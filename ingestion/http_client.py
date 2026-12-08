@@ -112,12 +112,26 @@ def _retry_after(resp, default: int) -> int:
         return default
 
 
+# Server errors that heal on their own. sbp.org.pk answers GitHub's runners with a 503 now and then
+# (2026-12-07/08: one SBP job got a 503 while the next, a minute later on the same runner, got its
+# page), and the relay passes on Cloudflare's 52x. Wait and ask again before failing the run.
+_TRANSIENT = {500, 502, 503, 504, 520, 521, 522, 523, 524}
+_TRANSIENT_WAITS = (15, 45)  # seconds before the 2nd and 3rd attempt
+# A host that is still failing after those waits is down, not flaky: later requests to it in the same
+# process fail at once (a 10-page job would otherwise spend 10 x 2 min on a dead site).
+_HOST_DOWN_FOR = 600
+_host_down: dict[str, float] = {}
+
+
 def get(url: str, timeout: int = 30, headers: dict | None = None):
     """GET returning a response with `.content` / `.text` / `.status_code`.
 
     Backs off on 429 (source rate-limit) rather than failing the run — official
-    sources throttle bursty callers, so we honour Retry-After and retry twice."""
+    sources throttle bursty callers, so we honour Retry-After and retry twice.
+    A 5xx is asked again after 15 s and 45 s (see `_TRANSIENT`)."""
+    host = urlsplit(url).hostname or ""
     url, headers = relayed(url, headers)
+    server_errors = 0
     for attempt in range(4):
         if _HAVE_CFFI:
             resp = _sess().get(url, proxies=_proxies_for(url), timeout=timeout, headers=headers)
@@ -126,6 +140,17 @@ def get(url: str, timeout: int = 30, headers: dict | None = None):
                 url, headers={"User-Agent": settings.user_agent, **(headers or {})}, timeout=timeout,
                 follow_redirects=True,
             )
+        if resp.status_code in _TRANSIENT:
+            down_since = _host_down.get(host)
+            if down_since is not None and time.monotonic() - down_since < _HOST_DOWN_FOR:
+                break
+            if server_errors < len(_TRANSIENT_WAITS) and attempt < 3:
+                time.sleep(_TRANSIENT_WAITS[server_errors])
+                server_errors += 1
+                continue
+            _host_down[host] = time.monotonic()
+            break
+        _host_down.pop(host, None)
         if resp.status_code == 429 and attempt < 3:
             time.sleep(_retry_after(resp, 10))
             continue

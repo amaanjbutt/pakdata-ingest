@@ -12,6 +12,14 @@ The page moved from /market_price to /market_rates and dropped its DISTRICT colu
 2026-10-23 (the job 404'd for three days), so columns are matched by header text and a
 missing district never overwrites the stored one.
 
+Since about 2026-11-24 the page opens on a "Commodity-wise Rate Analysis" (market x commodity,
+average price per day) and serves the rates table only with `show_prices=1`, inside HTML
+comments. The job asks for that view (`PRICE_VIEW`) and reads the table with the comment
+markers removed: the same numbers the analysis shows (2026-12-08: 617 of 617 prices equal),
+at a fraction of its size. A window of several days comes back cut short, so each day is
+its own request, and the site is slow (30 s to 2 min a page). Fruit vs vegetable comes from
+the commodity list's `data-category-id` (1 = Fruit).
+
 About 27 markets and 200 graded fruits and vegetables, daily from late August 2026. Each
 rate is one market price (stored as `fqp`; Sindh publishes no min/max) in rupees per kg —
 or per dozen where the commodity name says "Per Dozen" (bananas; the rate itself always
@@ -26,9 +34,13 @@ import html
 import re
 from datetime import date, datetime, timedelta
 
+from ingestion import http_client
 from ingestion.framework import IngestionJob
 
-SINDH_AMIS_URLS = ("https://new-theme.staging-amis.com/market_rates", "https://staging-amis.com/market_rates")
+SINDH_AMIS_URLS = ("https://staging-amis.com/market_rates", "https://new-theme.staging-amis.com/market_rates")
+PRICE_VIEW = "&show_prices=1&show_analysis=0"
+PAGE_TIMEOUT = 240  # seconds; one day's page takes 30 s to 2 min
+FRUIT_CATEGORY = 1
 ID_OFFSET = 900_000
 FIRST_DAY = date(2026, 8, 17)
 
@@ -58,9 +70,22 @@ def parse_options(page: str, name: str) -> dict[str, int]:
     return out
 
 
+def parse_categories(page: str) -> dict[str, int]:
+    """{commodity label: category id} from the commodity <select>'s data-category-id. Pure."""
+    m = re.search(r'<select[^>]*name="commodity_ids\[\]"[^>]*>(.*?)</select>', page, re.S)
+    out: dict[str, int] = {}
+    for attrs, label in re.findall(r"<option([^>]*)>(.*?)</option>", m.group(1) if m else "", re.S):
+        cat = re.search(r'data-category-id="(\d+)"', attrs)
+        if cat and re.search(r'value="\d+"', attrs):
+            out.setdefault(_text(label).lower(), int(cat.group(1)))
+    return out
+
+
 def parse_rates(page: str) -> list[dict]:
-    """[{commodity, market, district, obs_date, price, unit}] from the rates table. Pure."""
-    t = _TABLE.search(page)
+    """[{commodity, market, district, obs_date, price, unit}] from the rates table, shown or
+    commented out (as served since 2026-11). Pure."""
+    shown = re.sub(r"<!--.*?-->", "", page, flags=re.S)
+    t = _TABLE.search(shown) or _TABLE.search(page.replace("<!--", "").replace("-->", ""))
     if not t:
         return []  # Sindh shows a "no records" message instead of the table
     heads = [_HEADERS.get(_text(h).lower()) for h in _TH.findall(t.group(1))]
@@ -94,8 +119,8 @@ def category_for(name: str, fruits: set[str]) -> str:
 
 
 class SindhAmisPricesJob(IngestionJob):
-    """The last few days daily (Sindh enters a day's rates over the day); a backfill reads
-    from FIRST_DAY month by month."""
+    """The last few days daily (Sindh enters a day's rates over the day), one request per
+    day; a backfill reads every day since the newest one stored (FIRST_DAY when empty)."""
 
     name = "sindh_amis_prices"
     source = "Sindh AMIS"
@@ -106,7 +131,7 @@ class SindhAmisPricesJob(IngestionJob):
         last: Exception | None = None
         for base in SINDH_AMIS_URLS:
             try:
-                return self.http_get(base + params).decode("utf-8", "replace")
+                return http_client.get(base + params, timeout=PAGE_TIMEOUT).content.decode("utf-8", "replace")
             except Exception as exc:  # 404 after a move, DNS gone, … — try the next host
                 last = exc
         raise RuntimeError(f"every Sindh AMIS URL failed: {last}")
@@ -117,22 +142,15 @@ class SindhAmisPricesJob(IngestionJob):
         run_id = self._start_run()
         try:
             today = date.today()
-            if backfill:
-                windows, d = [], FIRST_DAY
-                while d <= today:
-                    end = min(today, d + timedelta(days=30))
-                    windows.append((d, end))
-                    d = end + timedelta(days=1)
-            else:
-                windows = [(today - timedelta(days=self.lookback_days - 1), today)]
-            pages = [self._get(f"?from_date={a}&to_date={b}") for a, b in windows]
+            first = self._newest_stored() if backfill else today - timedelta(days=self.lookback_days - 1)
+            days = [first + timedelta(days=i) for i in range((today - first).days + 1)]
+            pages = [self._get(f"?from_date={d}&to_date={d}{PRICE_VIEW}") for d in days]
             markets = parse_options(pages[0], "market_ids[]")
             commodities = parse_options(pages[0], "commodity_ids[]")
-            # The filter's option lists ignore the category; the rates table honours it.
-            fruits = {r["commodity"].lower() for r in parse_rates(
-                self._get(f"?category_id=1&from_date={FIRST_DAY}&to_date={today}"))}
-            if not markets or not commodities:
+            categories = parse_categories(pages[0])
+            if not markets or not commodities or not categories:
                 raise RuntimeError("Sindh AMIS market/commodity lists came back empty (layout change?)")
+            fruits = {name for name, cat in categories.items() if cat == FRUIT_CATEGORY}
             rates = [r for p in pages for r in parse_rates(p)]
             unknown = {r["commodity"] for r in rates if r["commodity"].lower() not in commodities} | \
                       {r["market"] for r in rates if r["market"].lower() not in markets}
@@ -156,6 +174,14 @@ class SindhAmisPricesJob(IngestionJob):
             from ingestion import alerting
             alerting.alert(f"{self.name}: job failed", str(exc)[:500])
             raise
+
+    @staticmethod
+    def _newest_stored() -> date:
+        """The newest day with a stored Sindh price (re-read, rates are entered over the day), else FIRST_DAY."""
+        from app import db
+
+        row = db.query_one("SELECT max(obs_date) AS d FROM agri_prices WHERE market_id >= %(o)s", {"o": ID_OFFSET})
+        return row["d"] if row and row["d"] else FIRST_DAY
 
     @staticmethod
     def _upsert_reference(markets: dict, commodities: dict, fruits: set[str], slug) -> None:
