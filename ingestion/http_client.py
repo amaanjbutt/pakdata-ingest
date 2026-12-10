@@ -122,33 +122,60 @@ _TRANSIENT_WAITS = (15, 45)  # seconds before the 2nd and 3rd attempt
 _HOST_DOWN_FOR = 600
 _host_down: dict[str, float] = {}
 
+# Network failures get the same waits as a 5xx: a connection that times out or drops mid-page. On
+# 2026-12-10 the VPS's route to Cloudflare's Paris edge (where its traffic to Cloudflare-fronted sites
+# such as psopk.com lands) slowed to ~20 KB/s with dropped connections; pso_fuel_prices failed its
+# evening run on one connect timeout. A certificate error is not transient and fails at once.
+_NETWORK_ERRORS: tuple[type[BaseException], ...] = (httpx.TransportError,)
+_NOT_TRANSIENT: tuple[type[BaseException], ...] = ()
+if _HAVE_CFFI:
+    from curl_cffi.requests import exceptions as _cx
+
+    _NETWORK_ERRORS += (_cx.Timeout, _cx.ConnectionError, _cx.IncompleteRead, _cx.ChunkedEncodingError)
+    _NOT_TRANSIENT += (_cx.CertificateVerifyError,)
+
+
+def _ask_again(host: str, transient: int, attempt: int) -> bool:
+    """After a 5xx or a network failure: wait and return True to ask again, or False to give up (at
+    once when the host already failed like this within `_HOST_DOWN_FOR`)."""
+    down_since = _host_down.get(host)
+    if down_since is not None and time.monotonic() - down_since < _HOST_DOWN_FOR:
+        return False
+    if transient < len(_TRANSIENT_WAITS) and attempt < 3:
+        time.sleep(_TRANSIENT_WAITS[transient])
+        return True
+    _host_down[host] = time.monotonic()
+    return False
+
 
 def get(url: str, timeout: int = 30, headers: dict | None = None):
     """GET returning a response with `.content` / `.text` / `.status_code`.
 
     Backs off on 429 (source rate-limit) rather than failing the run — official
     sources throttle bursty callers, so we honour Retry-After and retry twice.
-    A 5xx is asked again after 15 s and 45 s (see `_TRANSIENT`)."""
+    A 5xx or a network failure (timeout, dropped connection) is asked again after 15 s and 45 s
+    (see `_TRANSIENT`, `_NETWORK_ERRORS`)."""
     host = urlsplit(url).hostname or ""
     url, headers = relayed(url, headers)
-    server_errors = 0
+    transient = 0
     for attempt in range(4):
-        if _HAVE_CFFI:
-            resp = _sess().get(url, proxies=_proxies_for(url), timeout=timeout, headers=headers)
-        else:
-            resp = httpx.get(
-                url, headers={"User-Agent": settings.user_agent, **(headers or {})}, timeout=timeout,
-                follow_redirects=True,
-            )
+        try:
+            if _HAVE_CFFI:
+                resp = _sess().get(url, proxies=_proxies_for(url), timeout=timeout, headers=headers)
+            else:
+                resp = httpx.get(
+                    url, headers={"User-Agent": settings.user_agent, **(headers or {})}, timeout=timeout,
+                    follow_redirects=True,
+                )
+        except _NETWORK_ERRORS as exc:
+            if isinstance(exc, _NOT_TRANSIENT) or not _ask_again(host, transient, attempt):
+                raise
+            transient += 1
+            continue
         if resp.status_code in _TRANSIENT:
-            down_since = _host_down.get(host)
-            if down_since is not None and time.monotonic() - down_since < _HOST_DOWN_FOR:
-                break
-            if server_errors < len(_TRANSIENT_WAITS) and attempt < 3:
-                time.sleep(_TRANSIENT_WAITS[server_errors])
-                server_errors += 1
+            if _ask_again(host, transient, attempt):
+                transient += 1
                 continue
-            _host_down[host] = time.monotonic()
             break
         _host_down.pop(host, None)
         if resp.status_code == 429 and attempt < 3:
