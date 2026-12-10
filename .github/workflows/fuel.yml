@@ -1,0 +1,96 @@
+name: fuel
+# PSO's retail fuel prices (petrol, diesel, kerosene, LDO, jet fuel) from psopk.com, from GitHub's Azure runners.
+# psopk.com sits on Cloudflare: the runners fetch the archive pages in ~1 s (3/3 on 2026-12-10), while the VPS's
+# route to Cloudflare's Paris edge crawled at ~20 KB/s that day and its 19:05 run failed. PSO posts a notice most
+# weekdays; the job reads the newest two archive pages (twenty notices) each morning and evening.
+# Same restricted SSH tunnel to the VPS Postgres as the other workflows.
+on:
+  schedule:
+    - cron: '5 4 * * *'      # daily 09:05 PKT
+    - cron: '5 14 * * *'     # daily 19:05 PKT
+  workflow_dispatch:
+    inputs:
+      backfill:
+        description: 'Re-read the whole PSO archive, every notice since 2006 (pso_fuel_prices --backfill)'
+        type: boolean
+        default: false
+concurrency:
+  group: fuel
+  cancel-in-progress: false
+jobs:
+  gate:
+    # The VPS scheduler dispatches this workflow on time (backend/ingestion/gha_dispatch.py, slots in
+    # schedule.GHA_DISPATCH). GitHub's cron above runs hours late or not at all, so it is only the
+    # backstop: a scheduled run goes ahead only if nothing was dispatched in the last WITHIN_H hours.
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+    steps:
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WITHIN_H: '9'   # under the 10 h between the two slots, so a missed dispatch keeps its backstop
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          wf=$(basename "${GITHUB_WORKFLOW_REF%@*}")
+          since=$(date -u -d "-${WITHIN_H} hours" +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?event=workflow_dispatch&created=%3E%3D${since}&per_page=1" --jq .total_count 2>/dev/null || echo 0)
+          if [ "${n:-0}" -gt 0 ] 2>/dev/null; then
+            echo "::notice::dispatched by the VPS clock in the last ${WITHIN_H} h — skipping this late cron run"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+  pso:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: install deps
+        run: pip install -q -r requirements.txt
+      - name: open DB tunnel to VPS
+        id: tunnel
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.SSH_TUNNEL_KEY }}" > ~/.ssh/tunnel_key
+          chmod 600 ~/.ssh/tunnel_key
+          ok=""
+          for i in 1 2 3 4 5; do
+            if ssh -i ~/.ssh/tunnel_key -o StrictHostKeyChecking=no -o ExitOnForwardFailure=yes \
+                 -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=8 \
+                 -o TCPKeepAlive=yes -f -N -L 5432:127.0.0.1:5432 root@${{ secrets.VPS_HOST }}; then
+              ok=1; echo "tunnel up (attempt $i)"; break
+            fi
+            echo "tunnel attempt $i failed; retrying in 20s"; sleep 20
+          done
+          [ -n "$ok" ] || { echo "tunnel failed after 5 attempts"; exit 1; }
+      - name: pso_fuel_prices
+        env:
+          DATABASE_URL: postgresql://pakdata:${{ secrets.DB_PASSWORD }}@127.0.0.1:5432/pakdata
+          RAW_ARCHIVE_DIR: /tmp/raw
+        run: |
+          mkdir -p /tmp/raw
+          backfill=""
+          if [ "${{ github.event.inputs.backfill }}" = "true" ]; then backfill="--backfill"; fi
+          python -m ingestion.run pso_fuel_prices --force $backfill
+      # Keep what this run downloaded for the private raw-file archive: encrypted to the archive's
+      # public key (this repo's artifacts are public), collected weekly by the VPS (ops/archive).
+      - name: keep the downloaded files (encrypted artifact for the raw-file archive)
+        if: ${{ !cancelled() }}
+        run: bash scripts/pack_raw_artifact.sh /tmp/raw /tmp/raw-artifact
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: raw-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          path: /tmp/raw-artifact/
+          retention-days: 30
+          if-no-files-found: ignore
+          compression-level: 0

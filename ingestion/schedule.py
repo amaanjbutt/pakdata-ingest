@@ -71,12 +71,7 @@ SCHEDULES: list[Schedule] = [
     # while the ginning factories work (July → April); a daily check re-reads the newest three.
     Schedule("pcga_cotton_arrivals", {"hour": 14, "minute": 40},
              expected_interval=timedelta(days=3)),
-    # PSO retail fuel prices (psopk.com answers the VPS): PSO now posts a notice most
-    # weekdays; check each morning and evening. A quiet stretch is normal, hence stale_on_run.
-    Schedule("pso_fuel_prices", {"hour": 9, "minute": 5},
-             expected_interval=timedelta(days=3), stale_on_run=True),
-    Schedule("pso_fuel_prices", {"hour": 19, "minute": 5},
-             expected_interval=timedelta(days=3), stale_on_run=True),
+    # PSO retail fuel prices run on GitHub Actions (`fuel.yml`) since 2026-12-10 and are monitored below.
     # Port Qasim's daily shipping and cargo statement (pqa.gov.pk answers the VPS): the signed PDF
     # as at 08:00 lands in the album during the morning; re-read the newest five twice a day.
     Schedule("pqa_shipping", {"hour": 11, "minute": 10}, expected_interval=timedelta(days=3)),
@@ -127,6 +122,11 @@ SCHEDULES: list[Schedule] = [
 # and alerts. Without this, the biggest source (EasyData) fails invisibly.
 MONITORED_EXTERNAL: list[Schedule] = [
     Schedule("easydata_sync", {}, expected_interval=timedelta(days=3)),
+    # PSO retail fuel prices on GitHub Actions (fuel.yml, 09:05 + 19:05 PKT): psopk.com sits on Cloudflare,
+    # and the VPS's route to Cloudflare's Paris edge crawled at ~20 KB/s from 2026-12-10 (the 19:05 run
+    # failed); the runners fetch the pages in ~1 s. PSO posts a notice most weekdays; a quiet stretch is
+    # normal, hence stale_on_run.
+    Schedule("pso_fuel_prices", {}, expected_interval=timedelta(days=3), stale_on_run=True),
     Schedule("sbp_kibor", {}, expected_interval=timedelta(days=4), stale_on_run=True),
     Schedule("sbp_policy_rate", {}, expected_interval=timedelta(days=14), stale_on_run=True),
     Schedule("sbp_auctions", {}, expected_interval=timedelta(days=14), stale_on_run=True),
@@ -221,6 +221,7 @@ GHA_DISPATCH: list[Dispatch] = [
     Dispatch("publications.yml", {"day_of_week": "mon,thu", "hour": 10, "minute": 30}),
     Dispatch("publications.yml", {"day_of_week": "mon,thu", "hour": 16, "minute": 47}),
     Dispatch("ports.yml", {"hour": "10,17", "minute": 30}),
+    Dispatch("fuel.yml", {"hour": "9,19", "minute": 5}),                             # 04:05 + 14:05 UTC
     # `clock`: behave like the Monday cron (tariff editions only in the first week), not a manual run
     Dispatch("customs.yml", {"day_of_week": "mon", "hour": 9, "minute": 20}, {"clock": True}),
 ]
