@@ -527,6 +527,9 @@ def build_scheduler() -> BlockingScheduler:
             sched.add_job(dispatch_workflow, trigger=CronTrigger(**d.cron, timezone=settings.timezone),
                           args=[d.workflow, d.inputs], id=f"gha:{d.workflow}#{i}", name=f"gha:{d.workflow}")
             log.info("scheduled %-22s cron=%s inputs=%s", f"gha:{d.workflow}", d.cron, d.inputs)
+        sched.add_job(gha_rerun_job, trigger=CronTrigger(minute="*/10", timezone=settings.timezone),
+                      id="gha_rerun", name="gha_rerun")
+        log.info("scheduled %-22s cron=every 10 min", "gha_rerun")
     else:
         log.info("GitHub Actions dispatch off (no GHA_DISPATCH_TOKEN / REQLOG_ARCHIVE_TOKEN) — "
                  "the workflows' own crons run them")
@@ -567,6 +570,15 @@ def dispatch_workflow(workflow: str, inputs: dict) -> None:
         gha_dispatch.run(workflow, inputs, redis_client=get_redis())
     except Exception:  # noqa: BLE001 — must not kill the scheduler
         log.exception("dispatch of %s raised", workflow)
+
+
+def gha_rerun_job() -> None:
+    """One automatic re-run of a failed GitHub Actions ingestion run (gha_dispatch.rerun_failed)."""
+    from ingestion import gha_dispatch
+    try:
+        gha_dispatch.rerun_failed()
+    except Exception as exc:  # noqa: BLE001 — must not kill the scheduler; the next tick tries again
+        log.warning("gha_rerun: %s", exc)
 
 
 def edge_probe_job() -> None:

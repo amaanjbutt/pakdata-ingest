@@ -15,7 +15,9 @@ listed go direct. Falls back to httpx if curl_cffi is unavailable.
 from __future__ import annotations
 
 import os
+import re
 import time
+import urllib.error
 from urllib.parse import quote, urlsplit
 
 from app.config import settings
@@ -133,6 +135,31 @@ if _HAVE_CFFI:
 
     _NETWORK_ERRORS += (_cx.Timeout, _cx.ConnectionError, _cx.IncompleteRead, _cx.ChunkedEncodingError)
     _NOT_TRANSIENT += (_cx.CertificateVerifyError,)
+
+
+_TRANSIENT_TEXT = re.compile(r"HTTP Error 5(?:0[0-4]|2[0-4])\b|timed out", re.I)
+
+
+def is_transient(exc: BaseException) -> bool:
+    """True when a failure is a publisher's server error (one of `_TRANSIENT`) or a network failure (a
+    timeout, a dropped or refused connection), here or in what raised it: what get() asks again for,
+    still failing after its waits. The next run almost always gets through. A 4xx, a certificate error
+    or a page that doesn't parse is not transient. Pure."""
+    seen: set[int] = set()
+    e: BaseException | None = exc
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if _NOT_TRANSIENT and isinstance(e, _NOT_TRANSIENT):
+            return False
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if isinstance(e, urllib.error.HTTPError):
+            status = e.code
+        if isinstance(status, int):
+            return status in _TRANSIENT
+        if isinstance(e, (*_NETWORK_ERRORS, TimeoutError, ConnectionError, urllib.error.URLError)):
+            return True
+        e = e.__cause__ or e.__context__
+    return bool(_TRANSIENT_TEXT.search(str(exc)))
 
 
 def _ask_again(host: str, transient: int, attempt: int) -> bool:

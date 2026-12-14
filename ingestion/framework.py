@@ -348,13 +348,39 @@ class IngestionJob:
         except Exception as exc:
             msg = self.redact(str(exc))
             self._finish(run_id, "failed", 0, msg, raw_path)
-            # A transient Cloudflare 403 (MUFAP) self-heals: mufap.yml retries on a fresh
-            # runner IP within the same slot, and the staleness checker alerts if it
-            # ever fails to recover.
-            # So skip the immediate per-run email for a 403 — it's noise on a failure
-            # that fixes itself. All other failures still alert right away.
-            alerting.alert_unless_403(f"{self.name}: job failed", msg)
+            self.alert_failure(run_id, exc, msg)
             raise
+
+    def alert_failure(self, run_id: int, exc: BaseException, msg: str) -> None:
+        """Email about a failed run, unless it is a blip the next run heals.
+
+        - A publisher's 5xx or a network failure that outlasted http_client.get()'s waits
+          (`http_client.is_transient`) alerts only when this job's previous run failed too. pcga.org
+          answered 500 for a few minutes on 4 of 30 days (Nov-Dec 2026) and each one emailed, while the
+          next day's run landed the report. The run is still `failed`, the daily health email lists
+          it, and the staleness check alerts if the data lapses.
+        - A Cloudflare 403 (MUFAP) is left to the staleness check (`alerting.alert_unless_403`).
+        - Everything else (a page that doesn't parse, a 4xx, a bug) alerts at once."""
+        from ingestion import http_client
+
+        if http_client.is_transient(exc) and not self._failed_last_time(run_id):
+            log.warning("%s: publisher unavailable (%s); alerting only if the next run fails too",
+                        self.name, msg[:300])
+            return
+        alerting.alert_unless_403(f"{self.name}: job failed", msg)
+
+    def _failed_last_time(self, run_id: int) -> bool:
+        """Did this job's run before `run_id` fail? True when it can't tell (a missed alert is worse
+        than a duplicate)."""
+        try:
+            row = db.query_one(
+                "SELECT status FROM ingestion_runs WHERE job_name = %s AND id < %s AND status <> 'running' "
+                "ORDER BY id DESC LIMIT 1",
+                (self.name, run_id),
+            )
+        except Exception:  # noqa: BLE001
+            return True
+        return bool(row) and row["status"] == "failed"
 
     def _finish(self, run_id: int, status: str, rows: int, error: str | None, raw: str | None):
         db.execute(

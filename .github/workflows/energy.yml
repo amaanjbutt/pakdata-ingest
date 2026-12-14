@@ -59,20 +59,11 @@ jobs:
       - name: install deps (+ OCR engine)
         run: pip install -q -r requirements.txt rapidocr_onnxruntime==1.4.4 pymupdf==1.28.2
       - name: open DB tunnel to VPS
-        run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "${{ secrets.SSH_TUNNEL_KEY }}" > ~/.ssh/tunnel_key
-          chmod 600 ~/.ssh/tunnel_key
-          ok=""
-          for i in 1 2 3 4 5; do
-            if ssh -i ~/.ssh/tunnel_key -o StrictHostKeyChecking=no -o ExitOnForwardFailure=yes \
-                 -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=8 \
-                 -o TCPKeepAlive=yes -f -N -L 5432:127.0.0.1:5432 root@${{ secrets.VPS_HOST }}; then
-              ok=1; echo "tunnel up (attempt $i)"; break
-            fi
-            echo "tunnel attempt $i failed; retrying in 20s"; sleep 20
-          done
-          [ -n "$ok" ] || { echo "tunnel failed after 5 attempts"; exit 1; }
+        env:
+          SSH_TUNNEL_KEY: ${{ secrets.SSH_TUNNEL_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        # retries for ~8 min; a run that still fails is re-run once on a fresh runner by the VPS clock
+        run: bash scripts/open_db_tunnel.sh
       - name: run jobs
         env:
           DATABASE_URL: postgresql://pakdata:${{ secrets.DB_PASSWORD }}@127.0.0.1:5432/pakdata

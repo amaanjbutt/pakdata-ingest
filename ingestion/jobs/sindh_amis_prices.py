@@ -171,8 +171,7 @@ class SindhAmisPricesJob(IngestionJob):
             return {"status": status, "rows": n, "fetched_rows": len(rows), "unmapped": len(unknown)}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc)[:500], None)
-            from ingestion import alerting
-            alerting.alert(f"{self.name}: job failed", str(exc)[:500])
+            self.alert_failure(run_id, exc, str(exc)[:500])
             raise
 
     @staticmethod
