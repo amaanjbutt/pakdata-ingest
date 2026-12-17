@@ -68,8 +68,12 @@ SCHEDULES: list[Schedule] = [
     Schedule("sindh_amis_prices", {"hour": 21, "minute": 45},
              expected_interval=timedelta(days=3)),
     # PCGA cotton arrivals by district (pcga.org answers the VPS): a report around the 3rd and the 18th
-    # while the ginning factories work (July → April); a daily check re-reads the newest three.
+    # while the ginning factories work (July → April); a check re-reads the newest three twice a day.
+    # pcga.org answered 500 at 14:40 on 12-13, 12-15 and 12-16 (2026) and 200 again within hours, so
+    # the evening slot heals the afternoon's blip before it alerts (a 5xx alerts only after two in a row).
     Schedule("pcga_cotton_arrivals", {"hour": 14, "minute": 40},
+             expected_interval=timedelta(days=3)),
+    Schedule("pcga_cotton_arrivals", {"hour": 20, "minute": 40},
              expected_interval=timedelta(days=3)),
     # PSO retail fuel prices run on GitHub Actions (`fuel.yml`) since 2026-12-10 and are monitored below.
     # Port Qasim's daily shipping and cargo statement (pqa.gov.pk answers the VPS): the signed PDF

@@ -44,7 +44,11 @@ jobs:
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    steps:
+    env:
+      TUNNEL_HOP: '1'   # a runner that can't reach the VPS hands over to the -retry job below
+    outputs:
+      hop: ${{ steps.tunnel.outputs.hop }}
+    steps: &steps
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -52,12 +56,15 @@ jobs:
       - name: install deps
         run: pip install -q -r requirements.txt
       - name: open DB tunnel to VPS
+        id: tunnel
         env:
           SSH_TUNNEL_KEY: ${{ secrets.SSH_TUNNEL_KEY }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
-        # retries for ~8 min; a run that still fails is re-run once on a fresh runner by the VPS clock
+        # about a minute; a runner that can't reach the VPS hands over to the -retry job below
+        # (scripts/open_db_tunnel.sh)
         run: bash scripts/open_db_tunnel.sh
       - name: run EasyData + SBP jobs
+        if: steps.tunnel.outputs.up == 'true'
         env:
           DATABASE_URL: postgresql://pakdata:${{ secrets.DB_PASSWORD }}@127.0.0.1:5432/pakdata
           # Multi-key rotation (comma-separated) so the ~226 dataset meta-checks
@@ -97,3 +104,11 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
           compression-level: 0
+  ingest-retry:
+    # The first runner got no answer from the VPS (some runners since 2026-12-10): the same steps on a
+    # fresh runner. Here a tunnel failure fails the run, and the VPS scheduler re-runs this job once.
+    needs: [gate, ingest]
+    if: needs.ingest.outputs.hop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps: *steps
