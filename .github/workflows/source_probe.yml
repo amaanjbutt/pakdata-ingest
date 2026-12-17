@@ -1,0 +1,45 @@
+name: source_probe
+# Is a publisher reachable from GitHub's runners, and what does it answer? Give it URLs (one per line);
+# each matrix leg lands on a different Azure IP and prints, per URL: HTTP status, content type, bytes, seconds,
+# the final URL after redirects and the page title. Read-only: GETs only (at most 3 MB each), no DB, no secrets,
+# nothing is kept. Used to brief new data sources (docs/proposals/new-data-sources.md); the older
+# per-publisher probes (fbr_probe, kpt_probe, pta_probe, wapda_probe) stay for the scheduled jobs' own routes.
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: 'URLs, one per line (https or http)'
+        required: true
+      max_time:
+        description: 'Seconds to wait per URL'
+        required: false
+        default: '30'
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [1, 2, 3]
+    steps:
+      - name: probe
+        env:
+          URLS: ${{ github.event.inputs.urls }}
+          MAX_TIME: ${{ github.event.inputs.max_time }}
+        run: |
+          UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/141 Safari/537.36'
+          export UA
+          export MAX_TIME="${MAX_TIME:-30}"
+          echo "runner $(curl -s --max-time 10 https://ifconfig.me/ip) leg ${{ matrix.leg }}"
+          probe() {
+            u="$1"
+            body=$(mktemp)
+            res=$(curl -4 -sL -o "$body" --max-time "$MAX_TIME" --max-filesize 3000000 -A "$UA" \
+              -w '%{http_code} %{content_type} %{size_download}B %{time_total}s -> %{url_effective}' "$u" 2>&1) || res="${res:-fail} (curl exit $?)"
+            title=$(tr -d '\r\n' < "$body" | grep -aoiE '<title[^>]*>[^<]{0,120}' | head -1 | sed -E 's/<title[^>]*>//I')
+            printf '%s | %s | %s\n' "$u" "$res" "$title"
+            rm -f "$body"
+          }
+          export -f probe
+          printf '%s\n' "$URLS" | grep -E '^https?://' | xargs -P 6 -I{} bash -c 'probe "$@"' _ {}
