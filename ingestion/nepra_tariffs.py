@@ -584,11 +584,16 @@ class Schedule:
     """One company's schedule as notified: the full schedule in force from `effective_from`."""
     notification_id: str
     disco: str
-    notified_on: date
+    notified_on: date | None        # None: a schedule known from the company's own page, which names no notification
     effective_from: date
     sheet: str
     rows: list[Row]
     notes: list[str] = field(default_factory=list)
+    replaced_on: date | None = None  # the day a schedule that is not held replaced it
+
+
+def opt_date(v: str | None) -> date | None:
+    return date.fromisoformat(v) if v else None
 
 
 def schedules_of(doc: dict) -> list[Schedule]:
@@ -611,10 +616,10 @@ def schedules_of(doc: dict) -> list[Schedule]:
             for d in a["discos"]:
                 if canon_disco(d) != d:
                     problems.append(f"{n['id']}: unknown company {d!r}")
-                out.append(Schedule(n["id"], d, date.fromisoformat(n["notified_on"]),
+                out.append(Schedule(n["id"], d, opt_date(n.get("notified_on")),
                                     date.fromisoformat(n["effective_from"]), a["sheet"],
                                     [Row(**{**r.__dict__}) for r in rows],
-                                    list(doc["sheets"][a["sheet"]].get("notes") or [])))
+                                    list(doc["sheets"][a["sheet"]].get("notes") or []), opt_date(n.get("replaced_on"))))
     if problems:
         raise ValueError("; ".join(sorted(set(problems))))
     return out

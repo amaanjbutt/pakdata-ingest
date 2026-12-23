@@ -197,6 +197,13 @@ WORKSTATION: frozenset[str] = frozenset({
     # notifications are scans); the job reads only those files, so it runs in the api container after a
     # deploy that changes them. NEPRA's inventory (scripts/nepra_tariff_inventory.py) runs on the PC.
     "nepra_tariffs",
+    # the fuel charges adjustments: read off NEPRA's decisions into backend/data/electricity/nepra_fca.json
+    # (the decisions are scans); the job reads only that file, so it runs in the api container after a
+    # deploy that changes it. A new decision every month (~the 5th-10th), the kit runs on the PC.
+    "nepra_fca",
+    # the State of Industry Reports: read off the yearly PDF into backend/data/electricity/nepra_soi.json; the
+    # job reads only that file. One report a year (~Sep-Jan).
+    "nepra_soi",
     "pbs_agri_census", "pbs_lfs", "pbs_hies", "pbs_pslm", "pbs_trade_hs", "kpt_tonnage_history",
     # WAPDA's river-flow workbook: frozen since 20 Dec 2024, and wapda.gov.pk times out from the VPS
     "wapda_river_flows",

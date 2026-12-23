@@ -58,6 +58,7 @@ class NotificationRec:
     amends: list[str] | None = None
     transcribed: bool = False
     notes: list[str] = field(default_factory=list)
+    replaced_on: date | None = None
 
 
 @dataclass
@@ -97,9 +98,10 @@ def records(manifest: dict, schedules: dict) -> list:
         recs.append(NotificationRec(
             d["id"], d["kind"], d.get("sro"), date.fromisoformat(d["listed_on"]) if d.get("listed_on") else None,
             d["title"], d["url"], discos,
-            date.fromisoformat(n["notified_on"]) if n else None,
+            T.opt_date(n.get("notified_on")) if n else None,
             date.fromisoformat(n["effective_from"]) if n else None,
-            n.get("amends") if n else None, bool(n), notes.get(d["id"], [])))
+            n.get("amends") if n else None, bool(n), notes.get(d["id"], []),
+            T.opt_date(n.get("replaced_on")) if n else None))
     # a notification whose schedule changes on a later date (rates for July, for August-September and from
     # October 2022 in one S.R.O.): each later step is its own row, '<id>@<YYYY-MM>', titled with its date
     for n in schedules.get("notifications", []):
@@ -113,7 +115,8 @@ def records(manifest: dict, schedules: dict) -> list:
         recs.append(NotificationRec(
             n["id"], d["kind"], d.get("sro"), date.fromisoformat(d["listed_on"]) if d.get("listed_on") else None,
             f"{d['title']} (rates from {eff.day} {eff:%B %Y})", d["url"], discos,
-            date.fromisoformat(n["notified_on"]), eff, n.get("amends"), True, notes.get(n["id"], [])))
+            T.opt_date(n.get("notified_on")), eff, n.get("amends"), True, notes.get(n["id"], []),
+            T.opt_date(n.get("replaced_on"))))
     missing = sorted(set(by_id) - listed)
     if missing:
         raise ValueError(f"transcribed notifications not in the manifest: {', '.join(missing)}")
@@ -154,26 +157,26 @@ class NepraTariffsJob(IngestionJob):
                 """
                 INSERT INTO electricity_tariff_notifications
                     (id, kind, sro, listed_on, notified_on, effective_from, title, url, discos, amends,
-                     transcribed, notes, updated_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, now())
+                     transcribed, notes, replaced_on, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, now())
                 ON CONFLICT (id) DO UPDATE SET
                     kind = EXCLUDED.kind, sro = EXCLUDED.sro, listed_on = EXCLUDED.listed_on,
                     notified_on = EXCLUDED.notified_on, effective_from = EXCLUDED.effective_from,
                     title = EXCLUDED.title, url = EXCLUDED.url, discos = EXCLUDED.discos,
                     amends = EXCLUDED.amends, transcribed = EXCLUDED.transcribed, notes = EXCLUDED.notes,
-                    updated_at = now()
+                    replaced_on = EXCLUDED.replaced_on, updated_at = now()
                 WHERE (electricity_tariff_notifications.kind, electricity_tariff_notifications.sro,
                        electricity_tariff_notifications.listed_on, electricity_tariff_notifications.notified_on,
                        electricity_tariff_notifications.effective_from, electricity_tariff_notifications.title,
                        electricity_tariff_notifications.url, electricity_tariff_notifications.discos,
                        electricity_tariff_notifications.amends, electricity_tariff_notifications.transcribed,
-                       electricity_tariff_notifications.notes)
+                       electricity_tariff_notifications.notes, electricity_tariff_notifications.replaced_on)
                   IS DISTINCT FROM (EXCLUDED.kind, EXCLUDED.sro, EXCLUDED.listed_on, EXCLUDED.notified_on,
                        EXCLUDED.effective_from, EXCLUDED.title, EXCLUDED.url, EXCLUDED.discos, EXCLUDED.amends,
-                       EXCLUDED.transcribed, EXCLUDED.notes)
+                       EXCLUDED.transcribed, EXCLUDED.notes, EXCLUDED.replaced_on)
                 """,
                 [(r.id, r.kind, r.sro, r.listed_on, r.notified_on, r.effective_from, r.title, r.url, r.discos,
-                  r.amends, r.transcribed, json.dumps(r.notes)) for r in notes])
+                  r.amends, r.transcribed, json.dumps(r.notes), r.replaced_on) for r in notes])
             n += len(notes)
             cur.executemany(
                 """

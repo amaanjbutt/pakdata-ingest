@@ -120,12 +120,17 @@ def _rows_plants(cur) -> list[tuple]:
                    WHERE series_id IN ('energy.generation.plant', 'energy.generation.plant_daily',
                                        'energy.power.merit_order.specific_cost')""")
     present = {r[0] for r in cur.fetchall()}
+    # closed stations, K-Electric's own plants and captive producers have yearly figures only
+    cur.execute("""SELECT dims->>'plant', max(series_id) FROM observations
+                   WHERE series_id IN ('energy.generation.plant_annual', 'energy.capacity.plant_annual') GROUP BY 1""")
+    yearly = dict(cur.fetchall())
     out = []
     for p in PLANTS:
-        if p.name not in present:
+        if p.name not in present and p.name not in yearly:
             continue
-        out.append(("plant", p.name, p.name, f"Power plant · {p.fuel}",
-                    "/series/energy.generation.plant", 3.0,
+        series = "energy.generation.plant" if p.name in present else yearly[p.name]
+        out.append(("plant", p.name, p.name, "Power plant" + (f" · {p.fuel}" if p.fuel != "Not stated" else ""),
+                    f"/series/{series}", 3.0 if p.name in present else 2.0,
                     _hay(p.name, p.fuel, *p.aliases, "power plant electricity generation")))
     return out
 

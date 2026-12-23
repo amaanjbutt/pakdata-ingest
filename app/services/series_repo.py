@@ -207,6 +207,9 @@ REVISION_SOURCES = {
     "sbp_msb_na": "SBP Monthly Statistical Bulletin (national accounts tables)",
     "wapda_web": "WAPDA river-flow tables (earlier editions)",
     "pbs_qim": "PBS monthly QIM releases",
+    "nepra_per": "NEPRA performance evaluation reports (earlier editions)",
+    "nepra_fca": "NEPRA fuel charges adjustment decisions",
+    "nepra_soi": "NEPRA State of Industry Reports (earlier editions)",
 }
 
 

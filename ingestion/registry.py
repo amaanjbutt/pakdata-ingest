@@ -30,7 +30,9 @@ from ingestion.jobs.mufap_debt_trades import MufapDebtTradesJob
 from ingestion.jobs.mufap_tfc_valuations import MufapTfcValuationsJob
 from ingestion.jobs.mufap_pkrv import MufapPkrvJob
 from ingestion.jobs.nepra_disco_performance import NepraDiscoPerformanceJob
+from ingestion.jobs.nepra_fca import NepraFcaJob
 from ingestion.jobs.nepra_generation import NepraGenerationJob
+from ingestion.jobs.nepra_soi import NepraSoiJob
 from ingestion.jobs.nepra_tariffs import NepraTariffsJob
 from ingestion.jobs.pbs_agri_census import PbsAgriCensusJob
 from ingestion.jobs.pbs_census_2023 import PbsCensus2023Job
@@ -106,6 +108,8 @@ JOBS: dict[str, type[IngestionJob]] = {
     # Run from a workstation (the publishers block the VPS); annual / one-off sources.
     NepraGenerationJob.name: NepraGenerationJob,
     NepraDiscoPerformanceJob.name: NepraDiscoPerformanceJob,
+    NepraFcaJob.name: NepraFcaJob,
+    NepraSoiJob.name: NepraSoiJob,
     NepraTariffsJob.name: NepraTariffsJob,
     PbsCensus2023Job.name: PbsCensus2023Job,
     PbsEconomicCensusJob.name: PbsEconomicCensusJob,
