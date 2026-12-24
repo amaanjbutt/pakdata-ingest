@@ -356,10 +356,23 @@ _PROSE = re.compile(r"^(?:\d{1,2}\s*[.)]|\(?[ivx]{1,4}\))\s+[A-Za-z]|^(?:In\s+ca
 _SNO = re.compile(r"^(?:\d{1,3}|[Il]|[IVX]{1,4})[.)]?$")
 
 
-def _table_end(lines: list[list[Tok]], start_y: float, value_x0: float) -> float:
-    """y where the prose after the table starts ("8. In cases, where declared values …"): a
-    numbered paragraph, a long line running across the columns with nothing in the value column,
-    or the page footer ("Page 2 of 3")."""
+# the row of column numbers under a header: "(1) (2) (3) (4)", "I 1 3 4 5 6" (the scanner's I and J)
+_COLUMN_NO = re.compile(r"^\(?(?:[1-9IlJsS]|1[0-2])[).]?$")
+_FOOTER = re.compile(r"(?i)\bpage\s*\d+\s*of\s*\d+")
+
+
+def _is_column_numbers(ln: list[Tok]) -> bool:
+    """The line numbering the table's columns: read as data, its last number becomes a value of
+    US$ 6 per kg (ruling 2027/2025). Pure."""
+    nums = [int(d) for t in ln if (d := re.sub(r"\D", "", t.text))]
+    return len(ln) >= 3 and all(_COLUMN_NO.match(t.text) for t in ln) and len(nums) >= 2 and nums == sorted(set(nums))
+
+
+def _table_end(lines: list[list[Tok]], start_y: float, value_x0: float) -> tuple[float, bool]:
+    """(y where the table stops on this page, whether it goes on overleaf). It stops for good where the
+    prose after it starts ("8. In cases, where declared values …"): a numbered paragraph, or a long line
+    running across the columns with nothing in the value column. At the page footer ("Page 2 of 3"), or
+    with nothing below it, it may go on."""
     left = min((ln[0].x0 for ln in lines), default=0)
     for ln in lines:
         if ln[0].top <= start_y:
@@ -368,9 +381,11 @@ def _table_end(lines: list[list[Tok]], start_y: float, value_x0: float) -> float
         prose = (len(ln) >= 10 and ln[0].x0 <= left + 40 and ln[-1].x1 > value_x0 - 60
                  and not any(_CODE8.match(t.text) or _CODE12.match(t.text) for t in ln)
                  and not any(t.x0 >= value_x0 and _VALUE.match(_fix_digits(t.text)) for t in ln))
-        if (_PROSE.match(text) and len(ln) >= 5) or prose or re.search(r"(?i)\bpage\s*\d+\s*of\s*\d+", text):
-            return ln[0].top - 1
-    return 1e9
+        if (_PROSE.match(text) and len(ln) >= 5) or prose:
+            return ln[0].top - 1, False
+        if _FOOTER.search(text):
+            return ln[0].top - 1, True
+    return 1e9, True
 
 
 def _nearest(toks: list, y: float):
@@ -418,9 +433,9 @@ def parse_values(pages: list[list[Tok]], known_codes: set[str] | None = None,
         else:
             continue
         found = True
-        end = _table_end(lines, top, hdr["value_x0"])
-        open_table = end >= 1e9
-        body = [t for t in toks if top < t.top < end]
+        end, open_table = _table_end(lines, top, hdr["value_x0"])
+        numbering = {id(t) for ln in lines if _is_column_numbers(ln) for t in ln}
+        body = [t for t in toks if top < t.top < end and id(t) not in numbering]
         if not body:
             continue
         vals = []
@@ -491,6 +506,25 @@ def parse_values(pages: list[list[Tok]], known_codes: set[str] | None = None,
     return rows, rejected, found
 
 
+_CODE_IN_TEXT = re.compile(r"\d{4}\s?\.\s?\w|\d{3}\s?\.\s?\d{4}")
+
+
+def legible(rows: list[ValueRow]) -> bool:
+    """Whether the rows of a reading are what the ruling says of each kind of goods. A scan whose table
+    came apart shows it: two values for the same goods, code and origin (the rows were not separated), a
+    description made of table numbers, codes or rules, or one that swallowed the origin beside it. Such a
+    reading names the wrong goods for a value, so the ruling waits for a transcription. Pure."""
+    values: dict[tuple, float] = {}
+    for r in rows:
+        if values.setdefault((r.item, r.pct_code, r.origin), r.value) != r.value:
+            return False
+        words = re.findall(r"[A-Za-z]{3,}", r.item)
+        if (not words or _CODE_IN_TEXT.search(r.item) or re.search(r"\(\d\)|-{4,}|_{4,}", r.item)
+                or _ORIGIN_WORDS.search(r.item) or words[-1].lower() in ORIGINS or words[0].lower() in ORIGINS):
+            return False
+    return True
+
+
 _PRINTED = re.compile(r"(?i)valuation\s+ruling\s+no\.?\s*:?\s*(\d{3,4})\s*/\s*(20\d\d)\b")
 
 
@@ -519,6 +553,8 @@ def parse_ruling(ruling_id: int, pages: list[list[Tok]], source: str, known_numb
         return ParsedRuling(ruling_id, source, "no_values")
     text = text_of(pages)
     rows, rejected, found = parse_values(pages, known_codes)
+    if not legible(rows):
+        rows = []
     status = ("parsed" if rows and not rejected else "partial" if rows else "no_values")
     return ParsedRuling(ruling_id, source, status, supersedes_of(text, known_numbers), rows, rejected)
 

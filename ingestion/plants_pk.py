@@ -39,7 +39,7 @@ PLANTS: list[Plant] = [
     P("Balloki (NPPMCL)", "RLNG", "(NPPCL) - Balloki", "(NPPMCL) - Balloki", "NPPMC - Baloki", "NPPMC-Baloki",
       "RLNG CCPP Balloki"),
     P("Bhikki (QATPL)", "RLNG", "Quaid-e-Azam Thermal Power (Pvt) Ltd. (QATPL)", "QATPL- Bhikki", "QATPL - Bhikki",
-      "RLNG CCPP Bhikki"),
+      "QATPL- E Bhikki", "RLNG CCPP Bhikki"),
     P("China Power Hub", "Imported coal", "China Power Hub Generation Company (Private) Limited. (CPHGCL)",
       "China Power HUB Gen CO", "China Power Hub (1320MW)", "China Power Hub"),
     P("Davis Energen", "Gas", "Davis Energen Power Limited"),

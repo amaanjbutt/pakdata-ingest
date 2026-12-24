@@ -84,7 +84,10 @@ for _c in CATALOG:
 
 _UNIT_TYPES = {"DISTRICT": "district", "TEHSIL": "tehsil", "TALUKA": "taluka", "SUB-DIVISION": "sub-division",
                "SUB-TEHSIL": "sub-tehsil", "DIVISION": "division"}
-_LINE = re.compile(r"^([A-Z][A-Z0-9 .()&'/@-]*?[A-Z.)])\s+((?:-|[\d,]+(?:\.\d+)?)(?:\s+(?:-|[\d,]+(?:\.\d+)?))+)$")
+# A cell: a number, "-" for nil, or a negative growth rate ("RURAL 1,895,111 ... 1,928,789 -0.29").
+_N = r"(?:-?[\d,]+(?:\.\d+)?|-)"
+# A label starts with a letter, or with a number and a hyphen (18-HAZARI TEHSIL).
+_LINE = re.compile(rf"^((?:\d+-)?[A-Z][A-Z0-9 .()&'/@-]*?[A-Z.)])\s+({_N}(?:\s+{_N})+)$")
 
 
 def _num(s: str) -> float | None:
@@ -92,11 +95,14 @@ def _num(s: str) -> float | None:
 
 
 def _title(name: str) -> str:
-    return " ".join(w.capitalize() if not re.match(r"^[A-Z]\.", w) else w for w in name.split())
+    words = (w.capitalize() if not re.match(r"^[A-Z]\.", w) else w for w in name.split())
+    return re.sub(r"\b(\d+-)([a-z])", lambda m: m[1] + m[2].upper(), " ".join(words))  # 18-Hazari
 
 
 # Table 1's spellings → the names PBS uses in its other tables
-_ALIASES = {"Tando Ahyar": "Tando Allahyar", "Malakand Protected Area": "Malakand"}
+# (its file has every "ALL" cut out of four tehsils: KAR KAHAR for KALLAR KAHAR)
+_ALIASES = {"Tando Ahyar": "Tando Allahyar", "Malakand Protected Area": "Malakand", "Ai": "Allai", "Kag": "Kallag",
+            "Kar Kahar": "Kallar Kahar", "Kar Sayaddan": "Kallar Sayaddan"}
 
 
 def _place(name: str, province: str) -> tuple[str, str | None]:
@@ -136,8 +142,9 @@ class _Geo:
                 "unit_type": kind or "other"}
 
 
-_LABEL_ONLY = re.compile(r"^[A-Z][A-Z .()&'/@-]*$")
-_NUMS_ONLY = re.compile(r"^(?:-|[\d,]+(?:\.\d+)?)(?:\s+(?:-|[\d,]+(?:\.\d+)?))+$")
+_LABEL_ONLY = re.compile(r"^(?:\d+-)?[A-Z][A-Z .()&'/@-]*$")
+_NUMS_ONLY = re.compile(rf"^{_N}(?:\s+{_N})+$")
+_DATA_LINE = re.compile(rf"(?:^|\s){_N}(?:\s+{_N}){{7}}$")  # ends in a row's worth of cells
 
 
 def _rows1(text: str) -> list[tuple[str, list]]:
@@ -147,15 +154,29 @@ def _rows1(text: str) -> list[tuple[str, list]]:
     while i < len(raw):
         # a long label wraps around its numbers: "KAMBAR SHAHDAD KOT" / "5,475 1,514,869 ..." / "DISTRICT"
         if _LABEL_ONLY.match(raw[i]) and i + 1 < len(raw) and _NUMS_ONLY.match(raw[i + 1]):
-            tail = raw[i + 2] if i + 2 < len(raw) and raw[i + 2] in _UNIT_TYPES else ""
-            lines.append(f"{raw[i]} {tail}".strip() + " " + raw[i + 1])
+            after, then = (raw[i + 2: i + 4] + ["", ""])[:2]
+            # "CHOWK SARWAR" / "1,785 ..." / "SHAHEED TEHSIL" / "RURAL ...": the rest of the name comes last
+            tail = after if after in _UNIT_TYPES or (_LABEL_ONLY.match(after) and then.startswith("RURAL")) else ""
+            # "NORTH NAZIMABAD SUB-" / "23 922,413 ..." / "DIVISION" is a SUB-DIVISION, not a division
+            label = raw[i] + tail if raw[i].endswith("-") else f"{raw[i]} {tail}".strip()
+            lines.append(label + " " + raw[i + 1])
             i += 3 if tail else 2
+            continue
+        # ... or only its type does: "KILLA ABDULLAH 413 165,738 ..." / "SUB-DIVISION"
+        m = _LINE.match(raw[i]) if i + 1 < len(raw) and raw[i + 1] in _UNIT_TYPES else None
+        if m and m.group(1).split()[-1] not in _UNIT_TYPES:
+            lines.append(f"{m.group(1)} {raw[i + 1]} {m.group(2)}")
+            i += 2
             continue
         lines.append(raw[i])
         i += 1
     out = []
-    for m in map(_LINE.match, lines):
+    for ln in lines:
+        m = _LINE.match(ln)
         if not m:
+            # A row skipped in silence also hangs its RURAL / URBAN rows on the place above it.
+            if _DATA_LINE.search(ln) and ln.split()[:3] != ["1", "2", "3"]:  # not the column numbers
+                raise ValueError(f"unread Table 1 row: {ln!r}")
             continue
         label, nums = m.group(1), [_num(x) for x in m.group(2).split()]
         if label not in ("RURAL", "URBAN") and len(nums) == 10:
@@ -169,6 +190,14 @@ def district_names(text: str, province: str) -> set[str]:
     a few districts carry no suffix, e.g. MALAKAND PROTECTED AREA). Pure."""
     return {_place(label, province)[0] for label, nums in _rows1(text)
             if len(nums) == 11 and _place(label, province)[1] in ("district", None)}
+
+
+def rates(pop, before, ratio, hh, gr) -> tuple:
+    """PBS prints 0.00 (not blank) for the ratios of a place with nobody in it, such as rural Karachi
+    South: a population of 0 is a fact, a sex ratio or household size of 0 is not. Pure."""
+    if pop:
+        return ratio, hh, gr
+    return None, None, gr if before else None
 
 
 def parse_table1(text: str, province: str, districts: set[str] | None = None) -> list[Record]:
@@ -193,6 +222,7 @@ def parse_table1(text: str, province: str, districts: set[str] | None = None) ->
                     out.append(Record(f"regional.census.{sid}", OBS_DATE, v, dict(cur)))
         if cur is None:
             continue
+        ratio, hh, gr = rates(pop, p17, ratio, hh, gr)
         d = {**cur, "locality": area}
         for sex, v in (("all", pop), ("male", male), ("female", female), ("transgender", trans)):
             if v is not None:
@@ -210,10 +240,11 @@ _T12_COLS = [(a, s) for a in ("total", "rural", "urban") for s in ("all", "male"
 _T12_ROWS = {"literate %": "literacy_rate", "out of school children (5-16)": "out_of_school"}
 
 
-def parse_table12_words(pages: list[list[dict]], province: str) -> list[Record]:
-    """pages: pdfplumber words per page ({text, x0, x1, top}). Pure."""
+def parse_table12_words(pages: list[list[dict]], province: str, districts: set[str] | None = None) -> list[Record]:
+    """pages: pdfplumber words per page ({text, x0, x1, top}); `districts` tells a district printed
+    without its suffix (MALAKAND PROTECTED AREA) from a tehsil of the district above it. Pure."""
     out: list[Record] = []
-    geo, cur = _Geo(province), None
+    geo, cur = _Geo(province, districts), None
     for words in pages:
         # the column-number header: the line holding 1..13 in order
         lines: dict[int, list[dict]] = {}
@@ -231,8 +262,8 @@ def parse_table12_words(pages: list[list[dict]], province: str) -> list[Record]:
         edges = [(centres[i] + centres[i + 1]) / 2 for i in range(12)]
         for top in sorted(t for t in lines if t > hdr_top):
             ws = sorted(lines[top], key=lambda w: w["x0"])
-            if not any(re.search(r"\d", w["text"]) for w in ws):  # a place heading, centred on the page
-                heading = " ".join(w["text"] for w in ws).strip()
+            heading = " ".join(w["text"] for w in ws).strip()
+            if not re.search(r"\d", heading) or re.match(r"\d+-[A-Z]", heading):  # a place, centred on the page
                 if heading.isupper():
                     cur = geo.dims(heading)
                 continue
@@ -284,4 +315,5 @@ class PbsCensus2023Job(IngestionJob):
                 return []
             if kind == "t1":
                 return parse_table1(text(), PROVINCES[p], self._districts.get(p))
-            return parse_table12_words([pg.extract_words(x_tolerance=1) for pg in pdf.pages], PROVINCES[p])
+            return parse_table12_words([pg.extract_words(x_tolerance=1) for pg in pdf.pages], PROVINCES[p],
+                                       self._districts.get(p))

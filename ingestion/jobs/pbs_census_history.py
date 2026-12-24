@@ -28,7 +28,7 @@ import re
 from datetime import date
 
 from ingestion.framework import FetchedFile, IngestionJob, Record
-from ingestion.jobs.pbs_census_2023 import _Geo, _place, _title
+from ingestion.jobs.pbs_census_2023 import _Geo, _place, _title, rates
 
 ARCHIVE_URL = "https://www.pbs.gov.pk/censusarchive/"
 WP = "https://www.pbs.gov.pk/wp-content/uploads/2020/07/"
@@ -107,8 +107,8 @@ def _xls_rows(content: bytes) -> list[tuple[str, list]]:
         if not label or _f(label) is not None:
             continue
         nums = [_f(v) for v in row[1:12]]
-        while nums and nums[-1] is None:
-            nums.pop()
+        if all(n is None for n in nums):
+            nums = []  # headings, and rows PBS prints as "-" throughout
         out.append((re.sub(r"\s+", " ", label.upper()), nums))
     return out
 
@@ -150,6 +150,7 @@ def parse_2017(content: bytes) -> list[Record]:
                 cur = None  # FATA as a whole has no counterpart after the merger
                 continue
             if _DIVISION.search(label):
+                cur = None  # its RURAL / URBAN rows follow: they are the division's, not the last district's
                 continue
             cur = geo.dims(_district_label(label, fata))
             if cur is None:
@@ -161,6 +162,7 @@ def parse_2017(content: bytes) -> list[Record]:
         for sid, v in (("area", sqkm), ("density", dens), ("urban_share", urban)):
             if v is not None:
                 out.append(Record(f"regional.census.{sid}", D17, round(v, 4), dict(cur)))
+        ratio, hh, gr = rates(pop, p98, ratio, hh, gr)
         d = {**cur, "locality": loc}
         for sex, v in (("all", pop), ("male", male), ("female", female), ("transgender", trans)):
             if v is not None:

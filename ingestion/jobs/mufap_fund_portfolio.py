@@ -5,6 +5,10 @@ Source: POST https://www.mufap.com.pk/AMC/GetFundDetailbyAMCByDate {FundID, Date
 fund's latest monthly portfolio breakdown: the percent of assets in cash,
 equities, PIBs, T-Bills, Ijara Sukuk, TFCs, placements, and so on.
 
+The same response fills the days `mufap_fund_navs` missed (its `fill_missing`): in
+October-December 2026 MUFAP blocked every runner on whole days, which left them at
+40-150 funds of about 500.
+
 One call per fund. Stored long-format in `fund_portfolio` (fund_id, as_of_date,
 asset_class, percent). Monthly cadence — the source data is a monthly snapshot.
 
@@ -17,6 +21,7 @@ retries and was killed by the CI timeout while still marked 'running'.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from datetime import date, datetime
@@ -24,6 +29,7 @@ from datetime import date, datetime
 from app import db
 from ingestion import alerting, http_client
 from ingestion.framework import IngestionJob
+from ingestion.jobs.mufap_fund_navs import fill_missing
 
 DETAIL_URL = "https://www.mufap.com.pk/AMC/GetFundDetailbyAMCByDate"
 # A fund refreshed within this many days is skipped (weekly job, monthly data).
@@ -145,6 +151,7 @@ class MufapFundPortfolioJob(IngestionJob):
                 return {"status": "no_new_data", "rows": 0, "funds": 0}
             deadline = time.monotonic() + RUN_BUDGET_SECONDS
             total = 0
+            navs_filled = 0
             funds_done = 0
             streak_403 = 0
             stop_reason = None
@@ -167,6 +174,7 @@ class MufapFundPortfolioJob(IngestionJob):
                     alerting.alert_unless_403(f"{self.name}: fund fetch failed", f"fund {fid}: {exc}")
                     continue
                 streak_403 = 0
+                navs_filled += self._fill_navs(fid, resp.text)
                 if as_of and rows:
                     total += self._upsert(fid, as_of, rows)
                     funds_done += 1
@@ -178,11 +186,19 @@ class MufapFundPortfolioJob(IngestionJob):
             msg = f"{stop_reason}; {funds_done}/{len(fund_ids)} funds" if stop_reason else None
             self._finish(run_id, status, total, msg, None)
             return {"status": status, "rows": total, "funds": funds_done,
-                    "queued": len(fund_ids)}
+                    "queued": len(fund_ids), "navs_filled": navs_filled}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc), None)
             alerting.alert_unless_403(f"{self.name}: job failed", str(exc))
             raise
+
+    def _fill_navs(self, fund_id: int, body: str) -> int:
+        """Missed NAV days are a by-product: a failure here never costs the fund its portfolio."""
+        try:
+            return fill_missing(fund_id, body)
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger("pakdata.ingest").warning("%s: NAV days of fund %s not filled (%s)", self.name, fund_id, exc)
+            return 0
 
     def _funds_to_refresh(self, everything: bool = False) -> list[int]:
         """Active funds, stalest portfolio first; funds refreshed within

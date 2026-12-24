@@ -232,7 +232,7 @@ def sold_tiers() -> list[Tier]:
 def tier_for(plan: str | None, row: dict | None = None) -> str | None:
     """The tier a stored user row acts as: users.plan, or its grandfathered copy (a tier whose
     legacy_of names it) while users.limits_version = 1 or users.legacy_free_until is in the future.
-    None when the plan isn't a live tier (no access)."""
+    users.legacy_tier says which copy; without it the first one applies. None when the plan isn't a live tier (no access)."""
     if not plan:
         return None
     t = table()
@@ -244,6 +244,9 @@ def tier_for(plan: str | None, row: dict | None = None) -> str | None:
     # legacy_free_until is the old free allowance: it only ever applies to the sign-up tier
     legacy = row.get("limits_version") == 1 or (base.is_default and until is not None and until >= date.today())
     if legacy:
+        own = t.tiers.get(row.get("legacy_tier") or "")
+        if own is not None and own.legacy_of == plan and not own.is_archived:
+            return own.slug
         for cand in t.ordered_tiers():
             if cand.legacy_of == plan and not cand.is_archived:
                 return cand.slug

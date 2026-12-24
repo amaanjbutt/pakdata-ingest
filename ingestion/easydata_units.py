@@ -1,4 +1,4 @@
-"""The scale of EasyData datasets whose API unit is a bare currency (`usd`, `pkr`).
+"""The scale of EasyData datasets whose API unit is a bare currency (`usd`, `pkr`) or a bare number (`count`).
 
 EasyData's metadata names the currency but not the scale, so ~2,800 series were stored as `usd` /
 `pkr` although SBP publishes most of them in millions (a $6.2 bn bond stock read as "$6,156"). Each
@@ -6,6 +6,10 @@ entry is settled against SBP's own published table — the file, the line that s
 a value that matches ours — never inferred from magnitudes. `python -m scripts.apply_easydata_units`
 writes them to `series.unit` (dry run first; `--commit` backs up the old units) and rescales the
 spliced history listed in `easydata_splices.csv` (see SPLICED).
+
+The API says "Number" for true counts, for counts in thousands or millions and for rates alike, so 292.8 mn
+deposit accounts read as "292,843" and life expectancy as "68.2 count". COUNT_DATASETS / COUNT_SERIES hold
+the ones SBP's bulletin or handbook states otherwise; every other `count` series is a true count.
 """
 from __future__ import annotations
 
@@ -257,6 +261,8 @@ PER_UNIT: dict[str, str] = {
     "corporate.basic_earnings_share_non_financial_listed_co": "FSA V3 'Basic earnings per share (Rs./share)'",
     "corporate.market_price_share_non_financial_listed_comp": "FSA V2 'Market price per share'",
     "corporate.paid_up_value_shares_non_financial_listed_co": "FSA V1 'Paid up value of shares (Rs.)'",
+    "corporate.book_value_share_non_financial_listed_compan": "FSA V2 'Book value per share', rupees",
+    "corporate.cash_dividend_share_non_financial_listed_com": "FSA V2 'Cash dividend per share', rupees",
     "social.capita_health_expenditure": "Handbook 11.9 'Per Capita Health Expenditure (Rupees)'",
     "debt.external.us_last_day_weighted_avg_exchange_rate": "rupees per US$ (TS_GP_ED_PKEDLOUT_Q)",
     "money.cost_borrower_microfinance_banks": "operating expenses per borrower, rupees (TS_GP_MFS_FSIMFB_Q)",
@@ -303,13 +309,102 @@ SPLICED: dict[tuple[str, str], float] = {
 }
 SPLICES_PATH = os.path.join(os.path.dirname(__file__), "easydata_splices.csv")
 
+_HB20 = _HB + "Ch-10.xlsx"
+_HB21 = _HB + "Ch-11.xlsx"
+_MSB25 = _HB + "publications/Statistical_Bulletin_June_2025_Complete_Publication20_Statistical-Bulletin-June-2025.pdf"
+_DC = "2026-12-23"
+
+# dataset code -> (unit, where SBP states the scale + the value that matches ours, date checked): every `count`
+# series of the dataset is in this unit, unless COUNT_SERIES says otherwise.
+COUNT_DATASETS: dict[str, tuple[str, str, str]] = {
+    "TS_GP_BS_NDAND_HY": ("thousand", f"{_MSB25} table 3.7 '(In Thousands)': Jun-24 total 212,117 = "
+                          "banking.total_accounts_overall before SBP's Dec-24 revision", _DC),
+    "TS_GP_MFS_BBTD_Q": ("thousand", f"{_MSB25} table 3.35 'Number of transactions during the quarter (No. in "
+                         "thousands)': 2024 Q2 1,256,177 = the sum of the dataset's transaction types", _DC),
+    "TS_GP_RL_PAKPOP_Y": ("million", f"{_HB20} table 10.1 '(Population in Million)': 1951 33.817 = "
+                          "population.total_population_2", _DC),
+    "TS_GP_RL_PAKPOPAS_Y": ("million", f"{_HB20} table 10.2 prints persons: 1951 31,060,789 = "
+                            "population.total_population 31.060789", _DC),
+}
+
+_PSR = "SBP Payment Systems Review: 1.63 mn PRISM transactions in Oct-Dec 2024 = 1,632.59"
+_MSB_336 = "Statistical Bulletin June 2025 table 3.36: ATM cash withdrawals 252,998 thousand = 252.997725"
+_MSB_335 = "Statistical Bulletin June 2025 table 3.35 '(No. in thousands)': 1,256,177"
+_HB_113 = "Handbook 11.3 institutions, column head '(000)'"
+_HB_114 = "Handbook 11.4 teachers, column head '(000)'"
+_HB_115 = "Handbook 11.5 enrolment, column head '(000)'"
+
+# (unit, evidence, ids): single series of a mixed dataset whose other `count` series are true counts
+_COUNT_GROUPS: tuple[tuple[str, str, str], ...] = (
+    ("thousand", _MSB_335, """
+        money.number_branchless_banking_agent_related_tran money.number_branchless_banking_customer_oriented
+        money.number_transactions_carried_out_during_quart money.number_transactions_carried_out_during_quart_2
+        money.number_transactions_carried_out_during_quart_3 money.number_transactions_carried_out_during_quart_4
+        money.number_transactions_carried_out_during_quart_5 money.number_transactions_carried_out_during_quart_6
+        money.number_transactions_carried_out_during_quart_7"""),
+    ("million", _MSB_336, """
+        money.atm_number_atm_cash_deposits_payment_instrum money.atm_number_atm_cash_withdrawal_transactions
+        money.atm_number_atm_interbank_fund_transfers_tran money.atm_number_atm_intrabank_fund_transfers_tran
+        money.atm_number_atm_utility_bills_payment_transac money.call_center_ivr_number_call_center_ivr_inter
+        money.call_center_ivr_number_call_center_ivr_inter_2 money.call_center_ivr_number_call_center_ivr_inter_3
+        money.call_center_ivr_number_call_center_ivr_inter_4 money.ebanking_total_number_atm_transactions
+        money.ebanking_total_number_call_center_ivr_intera money.ebanking_total_number_e_commerce_transaction
+        money.ebanking_total_number_internet_banking_trans money.ebanking_total_number_mobile_phone_banking_t
+        money.ebanking_total_number_point_sale_pos_transac money.ebanking_total_number_real_time_online_branc
+        money.internet_banking_number_internet_banking_int money.internet_banking_number_internet_banking_int_2
+        money.internet_banking_number_internet_banking_oth money.internet_banking_number_internet_banking_uti
+        money.mobile_banking_number_mobile_phone_banking_i money.mobile_banking_number_mobile_phone_banking_i_2
+        money.mobile_banking_number_mobile_phone_banking_o money.mobile_banking_number_mobile_phone_banking_u
+        money.rtob_number_real_time_online_branches_rtob_c money.rtob_number_real_time_online_branches_rtob_c_2
+        money.rtob_number_real_time_online_branches_rtob_f money.total_number_e_banking_transactions
+        money.total_number_paper_based_transactions"""),
+    ("thousand", _PSR, """
+        money.prism_number_real_time_interbank_settlement money.prism_number_real_time_interbank_settlement_2
+        money.prism_number_real_time_interbank_settlement_3 money.prism_number_real_time_interbank_settlement_4
+        money.total_number_real_time_interbank_settlement"""),
+    ("thousand", _HB_113, """
+        education.institutions.female_high_schools education.institutions.female_middle_schools
+        education.institutions.female_primary_schools education.institutions.total_high_schools
+        education.institutions.total_middle_schools education.institutions.total_primary_schools"""),
+    ("thousand", _HB_114, """
+        education.teachers.female_high_school_teacher education.teachers.female_middle_school_teacher
+        education.teachers.female_primary_school_teachers education.teachers.total_high_school_teacher
+        education.teachers.total_middle_school_teacher education.teachers.total_primary_school_teachers"""),
+    ("thousand", _HB_115, """
+        education.enrolment.female_higher_secondary_inter_college_enroll
+        education.enrolment.female_high_school_enrollments education.enrolment.female_middle_school_enrollments
+        education.enrolment.female_primary_school_enrollments
+        education.enrolment.female_technical_vocational_institution_enro
+        education.enrolment.total_enrollment_higher_secondary_inter_coll
+        education.enrolment.total_high_school_enrollments education.enrolment.total_middle_school_enrollments
+        education.enrolment.total_primary_school_enrollments
+        education.enrolment.total_technical_vocational_institution_enrol"""),
+    ("per 1,000 persons", "Handbook 11.8 'Crude Birth Rate / Crude Death Rate (Per Thousand Persons)'",
+     "social.crude_birth_rate_thousand_persons social.crude_death_rate_thousand_persons"),
+    ("per 1,000 children", "Handbook 11.8 'Infant Mortality Rate (Per Thousand Children)'", "social.infant_mortality_rate_thousand_children"),
+    ("years", "Handbook 11.8 'Life Expectancy Both Sexes / Male / Female', in years",
+     "social.life_expectancy_both_sexes social.life_expectancy_female social.life_expectancy_male"),
+    ("births per woman", "Handbook 11.8 'Total Fertility Rate (per Woman)'", "social.total_fertility_rate_woman"),
+    ("persons", "Handbook 11.7 'Population per Doctor / Dentist / Nurse', 11.6 'Population per Bed'",
+     "social.population_doctor social.population_dentist social.population_nurse health.population_bed"),
+    ("pkr", "FSA V2 'Book value per share' and 'Cash dividend per share', rupees per share",
+     "corporate.book_value_share_non_financial_listed_compan corporate.cash_dividend_share_non_financial_listed_com"),
+    ("ratio", "FSA V4 'Price earnings ratio'", "corporate.price_earnings_ratio_non_financial_listed_co"),
+)
+COUNT_SERIES: dict[str, tuple[str, str]] = {
+    sid: (unit, evidence) for unit, evidence, ids in _COUNT_GROUPS for sid in ids.split()
+}
+
 # units that carry no scale — the only ones this registry may replace
 BARE = ("usd", "pkr")
+COUNT = "count"
 SCALE = {"usd_th": 1e3, "usd_mn": 1e6, "pkr_th": 1e3, "pkr_mn": 1e6, "pkr_bn": 1e9}
 
 
 def scaled_unit(dataset_code: str | None, series_id: str, unit: str) -> str:
-    """The verified unit for a series still on a bare currency, else `unit` unchanged."""
+    """The verified unit for a series still on a bare currency or a bare number, else `unit` unchanged."""
+    if unit == COUNT:
+        return (COUNT_SERIES.get(series_id) or COUNT_DATASETS.get(dataset_code or "") or (unit,))[0]
     if unit not in BARE or series_id in PER_UNIT or dataset_code not in VERIFIED:
         return unit
     return VERIFIED[dataset_code][0]

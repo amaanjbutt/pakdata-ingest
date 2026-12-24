@@ -12,7 +12,9 @@ database credentials never leave the box):
   # recompute the readable names (ingestion/trade_names) for every stored code:
   docker compose -f docker-compose.server.yml exec -T api python -m scripts.load_trade_hs names [--commit]
 
-Files are applied in publication order, so a later file's (revised) figure for a year wins.
+Files are applied in publication order, and a later file replaces a year it prints again as a whole:
+PBS moves lines to other codes when it revises a year, so a line it no longer prints is not kept
+beside its replacement (that counted Rs 628 bn of FY2020-21 imports twice).
 """
 from __future__ import annotations
 
@@ -38,6 +40,33 @@ def _add(a, b):
     return b if a is None else a if b is None else a + b
 
 
+def supersede(rows: dict, per_file: dict) -> dict:
+    """`rows` ({(flow, code, fy, country): …}) with a later file laid over them. A flow and year the file
+    prints with its grand total is replaced whole; anything else in it only adds or updates. Pure."""
+    from ingestion.jobs.pbs_trade_hs import ALL, TOTAL
+
+    whole = {(fl, fy) for fl, code, fy, cty in per_file if code == TOTAL and cty == ALL}
+    return {k: v for k, v in rows.items() if (k[0], k[2]) not in whole} | per_file
+
+
+def off_total(per_file: dict, tolerance: float = 0.005) -> list[str]:
+    """Years whose code lines or partner lines don't add up to the file's own grand total. Pure."""
+    from ingestion.jobs.pbs_trade_hs import ALL, TOTAL
+
+    grand: dict[tuple, float] = {}
+    sums: dict[tuple, float] = {}
+    for (fl, code, fy, cty), (_, v) in per_file.items():
+        if code == TOTAL:
+            if cty == ALL and v:
+                grand[(fl, fy)] = v
+        else:
+            k = (fl, fy, "codes" if cty == ALL else "partners")
+            sums[k] = sums.get(k, 0.0) + (v or 0.0)
+    return [f"{fl} FY{fy}: {what} add up to {sums.get((fl, fy, what), 0):,.0f}, grand total {t:,.0f}"
+            for (fl, fy), t in sorted(grand.items()) for what in ("codes", "partners")
+            if abs(sums.get((fl, fy, what), 0.0) - t) > tolerance * t]
+
+
 def parse_dir(src: str, out: str) -> None:
     from ingestion.jobs.pbs_trade_hs import classification, parse_file, reconcile
 
@@ -55,7 +84,9 @@ def parse_dir(src: str, out: str) -> None:
                 per_file[k] = (_add(q0, x.quantity), _add(v0, x.value_pkr_th))
             else:
                 per_file[k] = (x.quantity, x.value_pkr_th)
-        rows.update(per_file)  # a later file's (revised) figure for a year wins
+        if wrong := off_total(per_file):
+            raise SystemExit(f"{name}: " + "; ".join(wrong))
+        rows = supersede(rows, per_file)
         fys = sorted({x.fy for x in r}) or [0]
         for code, cm in m.items():
             e = meta.get(code)
@@ -146,7 +177,16 @@ def copy_in(codes, data, chunk: int = 50_000) -> int:
                              quantity = EXCLUDED.quantity, value_pkr_th = EXCLUDED.value_pkr_th
                            WHERE (trade_hs.quantity, trade_hs.value_pkr_th)
                                  IS DISTINCT FROM (EXCLUDED.quantity, EXCLUDED.value_pkr_th)""")
-            return cur.rowcount
+            written = cur.rowcount
+            # lines PBS dropped when it printed a year again (a year that came with its grand total is whole)
+            cur.execute("""DELETE FROM trade_hs t
+                           USING (SELECT DISTINCT flow, fy FROM _hs
+                                  WHERE code = 'TOTAL' AND country = 'All countries') y
+                           WHERE t.flow = y.flow AND t.fy = y.fy AND NOT EXISTS (
+                             SELECT 1 FROM _hs h WHERE h.flow = t.flow AND h.fy = t.fy
+                                                   AND h.code = t.code AND h.country = t.country)""")
+            print(f"{written} rows written, {cur.rowcount} dropped by PBS's later print removed")
+            return written
 
 
 def names(commit: bool, sample: int = 25) -> None:

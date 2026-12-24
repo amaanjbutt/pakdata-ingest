@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from app import db
+from app import brand, db
 from ingestion.framework import IngestionJob
 
 # EasyData dataset code -> auction type. (Ijara Sukuk / GIS is not in EasyData.)
@@ -116,7 +116,7 @@ class DeriveAuctionsJob(IngestionJob):
                ON CONFLICT (id) DO UPDATE SET is_active = true""",
             (sid, f"{label} Auction Cut-off Yield {tenor.upper()}",
              f"Primary-market {label} auction cut-off yield, {tenor} tenor. "
-             f"Source: State Bank of Pakistan (via EasyData), compiled by PakData."),
+             f"Source: State Bank of Pakistan (via EasyData), compiled by {brand.NAME}."),
         )
 
     def _upsert(self, atype: str, tenor: str, pts: list[tuple]) -> int:

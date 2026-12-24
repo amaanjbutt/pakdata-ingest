@@ -14,7 +14,9 @@ Design (fixes #5, #6):
     cleanly and is marked 'partial' (not failed).
   - Cheap incremental: instead of re-pulling every series, group by parent
     dataset and call dataset/{code}/meta ONCE per dataset to read each series'
-    Last Refresh Date; only series that advanced get a data call.
+    Last Refresh Date; only series that advanced get a data call. SBP moves that date
+    before it serves the rows behind it, so an advanced dataset is probed first and a
+    series is only marked done once its new rows are in (see `SETTLE_DAYS`).
   - --limit N caps series per run for controlled backfills.
 
 The API key is read from EASYDATA_API_KEY (never stored in the repo); it is
@@ -31,7 +33,7 @@ import time
 from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable
 from urllib.parse import quote
 
@@ -53,6 +55,14 @@ _UNROUTABLE = re.compile(r"&")
 
 def unroutable(s: EasyDataSeries) -> bool:
     return bool(_UNROUTABLE.search(s.easydata_key))
+
+
+def spacer(s: EasyDataSeries) -> bool:
+    """A blank row of SBP's table, published as a series named '.'. `db.init` gives it no catalog
+    row, so every run asked for five of them and threw the answers away as "not in catalog"."""
+    return not (s.name or "").strip(" .")
+
+
 DATASET_META_URL = "https://easydata.sbp.org.pk/api/v1/dataset/{code}/meta"
 INCREMENTAL_OVERLAP_DAYS = 40
 CALL_SPACING_SECONDS = 0.4
@@ -100,12 +110,63 @@ def _module_priority(s: EasyDataSeries) -> int:
 _FLAGSHIP_PRIORITY = 2  # forex, monetary, prices: meta-checked first on every run
 
 
+# SBP moves a dataset's Last Refresh Date hours before its API serves the rows behind it. The sync
+# used to pull in between, get back only the months it already had (2026-12-02: 216 series, 432
+# rows, none new), store the new date as "done", and never ask again until SBP's next refresh a
+# month later. 8% of the new points of Oct-Dec 2026 came in through the nightly dq-verify instead,
+# up to 27 days late; the November average USD rate was missing for three weeks. So for this many
+# days after the date moved, a live series counts as done only when the pull brought a newer point.
+SETTLE_DAYS = 3
+# Live members pulled first in a dataset whose date moved within SETTLE_DAYS: if none of them got a
+# newer point the rows aren't served yet, and the rest wait for the next run (3 calls, not 2,000).
+PROBES = 3
+# A member this many days behind its dataset's newest point no longer gets new rows.
+_LIVE_DAYS = {"annual": 800}
+_LIVE_DAYS_DEFAULT = 130
+_PKT = timezone(timedelta(hours=5))
+
+
+def settled(refresh: str | date | None, today: date) -> bool:
+    """Whether a Last Refresh Date is old enough that the rows behind it are served. Pure."""
+    return refresh is None or (today - _parse_date(str(refresh))).days >= SETTLE_DAYS
+
+
+def live_members(members: list[EasyDataSeries], last_dates: dict[str, date | None]) -> list[EasyDataSeries]:
+    """The members of one dataset that still get new points, those at its newest date first. Pure."""
+    dated = [(last_dates[m.id], m) for m in members if last_dates.get(m.id)]
+    if not dated:
+        return []
+    newest = max(d for d, _ in dated)
+    live = [(d, m) for d, m in dated
+            if (newest - d).days <= _LIVE_DAYS.get(m.frequency, _LIVE_DAYS_DEFAULT)]
+    return [m for _, m in sorted(live, key=lambda x: x[0], reverse=True)]
+
+
+def split_probes(members: list[EasyDataSeries], last_dates: dict[str, date | None]
+                 ) -> tuple[list[EasyDataSeries], list[EasyDataSeries]]:
+    """(probes, held) for a dataset whose refresh date moved within SETTLE_DAYS. The probes are
+    spread over the members at the dataset's newest date, in case one of them alone is unusual.
+    With no stored points to compare against, nothing can be probed: everything is pulled. Pure."""
+    live = live_members(members, last_dates)
+    if not live:
+        return members, []
+    top = [m for m in live if last_dates[m.id] == last_dates[live[0].id]]
+    step = max(1, (len(top) - 1) // (PROBES - 1))
+    probes = {m.id for m in (top[::step][:PROBES - 1] + top[-1:])}
+    return [m for m in members if m.id in probes], [m for m in members if m.id not in probes]
+
+
 def _sweep_order(priority: int, last_checked: datetime | None) -> tuple:
     """Meta-sweep order of a dataset: flagship modules first (by priority), then every
     other dataset least-recently checked first (never-checked first). Pure."""
     if priority <= _FLAGSHIP_PRIORITY:
         return (0, priority, 0.0)
     return (1, 0, last_checked.timestamp() if last_checked else 0.0)
+
+
+def _today() -> date:
+    """Today in Pakistan: SBP's refresh dates are PKT, the runner's clock is UTC."""
+    return datetime.now(_PKT).date()
 
 
 def _load_api_keys() -> list[str]:
@@ -157,6 +218,15 @@ def unauthorized_note(dead_positions: list[int], n_keys: int) -> str | None:
     return (f"EasyData key {which} of {n_keys} rejected (401) and skipped for this run — "
             "mint a replacement on the EasyData portal and update EASYDATA_API_KEYS in "
             "amaanjbutt/pakdata-ingest (+ EASYDATA_KEY_EXPIRIES in the VPS .env)")
+
+
+def outage_note(asked: int, errors: list[str]) -> str | None:
+    """The run's error text when the source refused every dataset check, or None. On 2026-12-24
+    SBP answered 404 to all 219 checks: the one series pulled without a check decides the run's
+    status, so it would have read `success` had that one been served. Pure."""
+    if not asked or len(errors) < asked:
+        return None
+    return f"EasyData refused all {asked} dataset checks, nothing was updated: {errors[-1]}"
 
 
 # ---- pure parsing (unchanged) -----------------------------------------------
@@ -245,6 +315,15 @@ class EasyDataSyncJob(IngestionJob):
         self._alerted_401 = False
         # Keys retired this run for answering 401 (1-based positions), for the run's error.
         self._dead_keys: set[int] = set()
+        # Set per run by `_select_incremental`: see SETTLE_DAYS.
+        self._last_dates: dict[str, date | None] = {}
+        self._live: set[str] = set()
+        self._held: dict[str, tuple[list[EasyDataSeries], list[EasyDataSeries]]] = {}
+        self._extended: set[str] = set()
+        # Dataset checks asked and refused this run, and the last series that failed: see outage_note.
+        self._sweep_asked = 0
+        self._sweep_errors: list[str] = []
+        self._last_failure: str | None = None
 
     # ---- helpers ------------------------------------------------------------
 
@@ -404,6 +483,31 @@ class EasyDataSyncJob(IngestionJob):
         if refresh:
             db.execute("UPDATE series SET easydata_last_refresh=%s WHERE id=%s", (refresh, series_id))
 
+    def _mark_done(self, s: EasyDataSeries, records: list[Record], refresh: str | None) -> None:
+        """Store `refresh` as done for `s`, unless the pull came back without the new rows while
+        the date is still younger than SETTLE_DAYS: then the series stays selected and the next
+        run asks again."""
+        newest = max((r.obs_date for r in records), default=None)
+        before = self._last_dates.get(s.id)
+        if newest is not None and (before is None or newest > before):
+            self._extended.add(s.id)
+        elif s.id in self._live and not settled(refresh, _today()):
+            return
+        self._update_refresh(s.id, refresh)
+
+    def _released(self) -> list[EasyDataSeries]:
+        """The held members of every dataset whose probes brought a newer point."""
+        out = [s for probes, held in self._held.values()
+               if any(p.id in self._extended for p in probes) for s in held]
+        waiting = [code for code, (probes, _) in self._held.items()
+                   if not any(p.id in self._extended for p in probes)]
+        if waiting:
+            logging.getLogger("pakdata.ingest").info(
+                "%s: refresh date moved but no new rows yet, asking again next run: %s",
+                self.name, ", ".join(sorted(waiting)))
+        out.sort(key=_module_priority)
+        return out
+
     def _select_incremental(
         self, series: list[EasyDataSeries], quota: QuotaCounter,
         deadline: float | None = None,
@@ -415,6 +519,8 @@ class EasyDataSyncJob(IngestionJob):
         server can't hang the whole run — we pull whatever advanced datasets we found."""
         to_pull: list[EasyDataSeries] = []
         refresh_map: dict[str, str | None] = {}
+        self._last_dates = self._stored_last_dates()
+        self._live, self._held, self._extended = set(), {}, set()
         by_code: dict[str, list[EasyDataSeries]] = defaultdict(list)
         for s in series:
             (by_code[s.easydata_dataset_code].append(s)
@@ -428,13 +534,20 @@ class EasyDataSyncJob(IngestionJob):
         ordered = sorted(by_code.items(), key=lambda kv: _sweep_order(
             min(_module_priority(s) for s in kv[1]), last_checked.get(kv[0])))
         checked: list[str] = []
+        self._sweep_errors = []
         try:
             self._sweep(ordered, quota, deadline, to_pull, refresh_map, checked)
         finally:
             self._record_dataset_checks(checked)
+            self._sweep_asked = len(checked) + len(self._sweep_errors)
         # Flagship modules (forex/monetary/CPI) pulled before the quota cap is hit.
         to_pull.sort(key=_module_priority)  # stable: preserves order within a priority
         return to_pull, refresh_map
+
+    @staticmethod
+    def _stored_last_dates() -> dict[str, date | None]:
+        return {r["id"]: r["last_date"] for r in db.query(
+            "SELECT id, last_date FROM series WHERE easydata_dataset_code IS NOT NULL")}
 
     @staticmethod
     def _dataset_checks() -> dict[str, datetime]:
@@ -468,13 +581,23 @@ class EasyDataSyncJob(IngestionJob):
                     "%s: meta check failed for dataset %s (%s)",
                     self.name, code, self.redact(str(exc)),
                 )
+                self._sweep_errors.append(self.redact(str(exc)))
                 continue
+            advanced: list[EasyDataSeries] = []
             for s in members:
                 latest = meta.get(s.easydata_key)
                 refresh_map[s.easydata_key] = latest
                 stored = s.easydata_last_refresh
-                if latest is None or stored is None or str(latest) > str(stored):
+                if latest is None or stored is None:
                     to_pull.append(s)
+                elif str(latest) > str(stored):
+                    (to_pull if settled(latest, _today()) else advanced).append(s)
+            if advanced:
+                self._live.update(m.id for m in live_members(members, self._last_dates))
+                probes, held = split_probes(advanced, self._last_dates)
+                to_pull.extend(probes)
+                if held:
+                    self._held[code] = (probes, held)
             checked.append(code)
 
     def _pull_one(
@@ -485,7 +608,7 @@ class EasyDataSyncJob(IngestionJob):
         storage.archive(self.source, self.name, date.today(), f"{s.id}.json", content)
         records = parse_easydata_json(content.decode("utf-8", errors="replace"))
         n = self.upsert(self.validate(records))
-        self._update_refresh(s.id, latest_refresh)
+        self._mark_done(s, records, latest_refresh)
         time.sleep(CALL_SPACING_SECONDS)
         return n
 
@@ -519,6 +642,7 @@ class EasyDataSyncJob(IngestionJob):
                 break  # every key is 429'd — stop cleanly and resume next run
             except Exception as exc:  # noqa: BLE001
                 failed += 1
+                self._last_failure = self.redact(str(exc))
                 logging.getLogger("pakdata.ingest").warning(
                     "%s: skipping series %s (%s)", self.name, getattr(s, "id", s),
                     self.redact(str(exc)),
@@ -615,6 +739,7 @@ class EasyDataSyncJob(IngestionJob):
                     if not _is_rate_limited(exc):
                         with alock:
                             agg["failed"] += 1
+                            self._last_failure = self.redact(str(exc))
                         log.warning("%s: skipping series %s (%s)", self.name, s.id, self.redact(str(exc)))
                         return
                     key = claim_key(rotate=True)  # 429 → penalize + rotate to another key
@@ -627,10 +752,11 @@ class EasyDataSyncJob(IngestionJob):
                 storage.archive(self.source, self.name, date.today(), f"{s.id}.json", content)
                 records = parse_easydata_json(content.decode("utf-8", errors="replace"))
                 n = self.upsert(self.validate(records))
-                self._update_refresh(s.id, refresh_map.get(s.easydata_key))
+                self._mark_done(s, records, refresh_map.get(s.easydata_key))
             except Exception as exc:  # noqa: BLE001 — one bad series must not abort the run
                 with alock:
                     agg["failed"] += 1
+                    self._last_failure = self.redact(str(exc))
                 log.warning("%s: skipping series %s (%s)", self.name, s.id, self.redact(str(exc)))
                 return
             with alock:
@@ -672,7 +798,7 @@ class EasyDataSyncJob(IngestionJob):
                 if len(self.api_keys) > 1
                 else QuotaCounter(self.quota_path)
             )
-            series = self._with_db_state([s for s in load_series() if not unroutable(s)])
+            series = self._with_db_state([s for s in load_series() if not unroutable(s) and not spacer(s)])
             # Wall-clock deadline so the run always finishes with a terminal status
             # (partial) even if EasyData is slow/erroring — never hangs to the runner
             # timeout and leaves a zombie 'running' row.
@@ -685,19 +811,33 @@ class EasyDataSyncJob(IngestionJob):
             if limit is not None:
                 selected = selected[:limit]
 
-            if EASYDATA_CONCURRENCY > 1:
-                status, total, processed = self._process_series_concurrent(
-                    selected, quota, backfill, refresh_map, EASYDATA_CONCURRENCY, deadline
-                )
-            else:
-                def process_one(s: EasyDataSeries) -> int:
-                    return self._pull_one(s, quota, backfill, refresh_map.get(s.easydata_key))
+            def pull(batch: list[EasyDataSeries]) -> tuple[str, int, int]:
+                if EASYDATA_CONCURRENCY > 1:
+                    return self._process_series_concurrent(
+                        batch, quota, backfill, refresh_map, EASYDATA_CONCURRENCY, deadline)
+                return self._process_series(
+                    batch, quota,
+                    lambda s: self._pull_one(s, quota, backfill, refresh_map.get(s.easydata_key)), deadline)
 
-                status, total, processed = self._process_series(selected, quota, process_one, deadline)
+            status, total, processed = pull(selected)
+            # datasets whose probes brought new rows: now the rest of them
+            released = self._released() if not backfill and limit is None and status != "partial" else []
+            if released:
+                status2, total2, processed2 = pull(released)
+                total, processed = total + total2, processed + processed2
+                if "partial" in (status, status2):
+                    status = "partial"
+                elif processed:
+                    status = "success"
             # A rejected key doesn't stop the run (the others carry it), but the run must not
             # read as clean: the note lands in ingestion_runs.error, which the VPS health check
             # turns into an email (alerts raised here on a runner are only logged).
             note = unauthorized_note(sorted(getattr(self, "_dead_keys", set())), len(self.api_keys))
+            outage = outage_note(self._sweep_asked, self._sweep_errors)
+            if outage:
+                status = "failed"
+            if status == "failed":
+                note = " ".join(n for n in (note, outage or self._last_failure) if n) or None
             self._finish(run_id, status, total, note, None)
             if status == "partial":
                 alerting.alert(

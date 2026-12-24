@@ -149,7 +149,7 @@ class MufapDebtTradesJob(IngestionJob):
         items = json.loads(self._post_json(LIST_URL, {"fk_HeaderSubMenuTabId": TAB_ID}))["data"]
         if isinstance(items, str):
             items = json.loads(items)
-        pdfs = [i for i in items if str(i.get("FilePath", "")).lower().endswith(".pdf")]
+        pdfs = [i for i in items if str(i.get("FilePath", "")).lower().split("?")[0].endswith(".pdf")]
         pdfs = pdfs if backfill else pdfs[-INCREMENTAL_FILES:]
         out: list[FetchedFile] = []
         for item in pdfs:

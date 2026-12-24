@@ -129,6 +129,8 @@ class PlanLimits:
     vintage_downloads: bool = False    # the same switch (kept for older readers)
     credits: int | None = None         # a monthly allowance (the grandfathered free allowance only)
     table_rows: int | None = 24        # rows of a series table on the website
+    web_years: int | None = None       # years on website charts and in downloads; None = every year
+    web_min_points: int | None = None  # a sparse series shows at least its newest this many dates
     allow_pro: bool = True             # every tier reaches every dataset (kept for compatibility)
 
 
@@ -152,6 +154,8 @@ def limits_for(tier: str, user_id: str | None = None) -> PlanLimits:
         vintage_downloads=ent.on(tier, "vintages", user_id),
         credits=n("api_calls_monthly"),
         table_rows=n("web_table_rows"),
+        web_years=n("web_history_years"),
+        web_min_points=n("web_min_points"),
     )
 
 
@@ -203,7 +207,8 @@ def _subscription_ok(status: str | None, period_end: datetime | date | None) -> 
     return False
 
 
-_USER_COLS = "u.plan, u.subscription_status, u.period_end, u.limits_version, u.legacy_free_until"
+_USER_COLS = ("u.plan, u.subscription_status, u.period_end, u.limits_version, u.legacy_free_until, "
+              "u.legacy_tier")
 
 
 # ---- auth dependency --------------------------------------------------------
@@ -507,7 +512,7 @@ def download_quota(caller: Caller) -> dict:
 def take_chart(caller: Caller, subject: str, ip: str) -> bool:
     """Meter one full-history chart (a distinct series per account per day, web_full_charts_daily;
     every account behind one address together, web_full_charts_ip_daily). Re-opening the same series
-    is free. False when the day is spent — the page then keeps its 5-year chart."""
+    is free. False when the day is spent — the page then keeps the chart everyone sees."""
     from app import entitlements as ent
     from app.services.reqlog import ip_hash
 
@@ -542,10 +547,12 @@ def chart_refusal(caller: Caller) -> HTTPException:
 
     up = ent.upgrade_text(caller.tier, "web_full_charts_daily")
     n = ent.fmt(ent.value(caller.tier, "web_full_charts_daily", caller.user_id))
+    seen = ent.value(ent.visitor_tier(), "web_history_years")
+    shows = "" if seen < 0 else f"Until 00:00 UTC the chart shows the last {ent.fmt(seen, 'years')}. "
     exc = HTTPException(
         status_code=429,
-        detail=(f"Full-history charts: today's {n} series on the {ent.display_name(caller.tier)} plan are "
-                f"used. The chart shows the last 5 years; downloads and the API give every value. {up}").strip(),
+        detail=(f"Charts: today's {n} series on the {ent.display_name(caller.tier)} plan are used. "
+                f"{shows}{up}").strip(),
         headers={"Retry-After": str(_seconds_to_utc_midnight())},
     )
     exc.error_code = "chart_limit"  # type: ignore[attr-defined]

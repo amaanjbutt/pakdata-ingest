@@ -11,11 +11,11 @@ runs on the VPS after the day's ingestion and applies idempotent, audited rules:
    (per 100 face value) move to `security_prices_quarantine`.
 3. **Auction cut-offs** — T-Bill/PIB yields outside 0.5-40% are removed from the
    `auctions` table and the `rates.auction.*` series (logged in `auctions_quarantine`).
-4. **Unit-scale slips in SBP level series** — a single point published at 1000x or
-   1/1000x (or 10^6) of its scale, detected strictly: both neighbours agree within 1.5x,
-   are >= 1 unit (tiny lumpy flows can swing 1000x for real), and rescaling by exactly 1000^k lands the point BETWEEN them.
-   Percent/index/app-dep series are never touched. The value is corrected in place; the
-   original is kept by the observation_revisions trigger and in `obs_scale_corrections`.
+4. **Unit-scale slips in SBP level series** — a single point 1000x or 1/1000x (or 10^6)
+   away from two neighbours that agree. The pattern alone is only a LEAD (`dq_findings`, detector
+   `unit_slip`, and one alert): the values of `CONFIRMED_SLIPS`, each settled against SBP's
+   own totals, are the only ones changed. Until 2026-12 every match was rescaled; 58 of the 70
+   points were genuine small or large months, which we had made wrong by exactly 1000x.
 
 5. **Consistency checks** (alert only): CPI YoY vs its index, reserves identity, offer >= bid,
    SPI national vs cities, newly written NAVs dated before their fund existed.
@@ -94,10 +94,31 @@ c AS (
     AND sign(pv) = sign(nv) AND sign(value) = sign(pv)
     AND least(abs(pv), abs(nv)) >= 1   -- tiny lumpy flows (<1 unit) swing 1000x for real
     AND abs(pv / NULLIF(nv, 0)) BETWEEN 0.67 AND 1.5)
-SELECT series_id, dims, obs_date, value, f FROM c
+SELECT series_id, dims, obs_date, value, f, pv, nv FROM c
 WHERE f <> 1
   AND abs(value / f) BETWEEN least(abs(pv), abs(nv)) * 0.8 AND greatest(abs(pv), abs(nv)) * 1.25
 """
+
+# Points SBP itself published at the wrong scale: (series, date, SBP's figure, divide by).
+# A point goes in here only when SBP's own figures prove it: these provincial figures for Jan-Mar 2022 are
+# in single transactions / rupees while the series is in thousands / millions, and rescaled
+# they add up to SBP's national totals of the same quarter (713,246 thousand; Rs 2,817,329 mn).
+_BB = "money.number_transactions_carried_out_during_quart"
+_BV = "money.value_transactions_carried_out_during_quarte"
+CONFIRMED_SLIPS = [
+    (_BB, date(2022, 3, 31), 15_654_044, 1_000),
+    (f"{_BB}_3", date(2022, 3, 31), 17_231_349, 1_000),
+    (f"{_BB}_4", date(2022, 3, 31), 3_436_944, 1_000),
+    (f"{_BB}_5", date(2022, 3, 31), 116_033_740, 1_000),
+    (f"{_BB}_6", date(2022, 3, 31), 430_067_732, 1_000),
+    (f"{_BB}_7", date(2022, 3, 31), 130_822_252, 1_000),
+    (f"{_BV}_2", date(2022, 3, 31), 52_993_660_333, 1_000_000),
+    (f"{_BV}_3", date(2022, 3, 31), 76_935_101_318, 1_000_000),
+    (f"{_BV}_4", date(2022, 3, 31), 20_693_180_158, 1_000_000),
+    (f"{_BV}_5", date(2022, 3, 31), 439_485_460_149, 1_000_000),
+    (f"{_BV}_6", date(2022, 3, 31), 1_711_648_547_275, 1_000_000),
+    (f"{_BV}_7", date(2022, 3, 31), 515_572_771_479, 1_000_000),
+]
 
 
 class DataQualityJob(IngestionJob):
@@ -117,6 +138,7 @@ class DataQualityJob(IngestionJob):
                 # nightly: the last 60 days; `--backfill`: the whole AMIS history once
                 "agri": self._quarantine_agri(full=backfill),
             }
+            leads = self._flag_unit_slips()
             future = {r["t"]: int(r["n"]) for r in db.query(_FUTURE_ROWS) if int(r["n"])}
             if future:
                 alerting.alert(f"{self.name}: rows dated more than 3 days ahead", str(future))
@@ -127,7 +149,7 @@ class DataQualityJob(IngestionJob):
             self._finish(run_id, "success", total, None, None)
             if total >= 50:  # a normal night is ~0; a burst means a feed changed format
                 alerting.alert(f"{self.name}: {total} anomalies handled", str(res))
-            log.info("data_quality: %s", res)
+            log.info("data_quality: %s, new unit-slip leads: %d", res, leads)
             return {"status": "success", "rows": total, **res}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc), None)
@@ -210,23 +232,51 @@ class DataQualityJob(IngestionJob):
         return n
 
     def _fix_scale_slips(self) -> int:
-        rows = db.query(_SCALE_SLIPS)
-        if not rows:
-            return 0
-        with db.connection() as conn:
-            with conn.cursor() as cur:
-                cur.executemany(
-                    """INSERT INTO obs_scale_corrections (series_id, obs_date, dims, old_value, new_value, factor)
-                       VALUES (%s, %s, %s, %s, %s, %s)""",
-                    [(r["series_id"], r["obs_date"], _json(r["dims"]), r["value"], r["value"] / r["f"], r["f"])
-                     for r in rows],
-                )
-                cur.executemany(
+        """Rescale the `CONFIRMED_SLIPS` still stored as SBP printed them (a re-pull can bring
+        the printed figure back). Anything else is left as published."""
+        n = 0
+        with db.connection() as conn, conn.cursor() as cur:
+            for series_id, day, printed, factor in CONFIRMED_SLIPS:
+                cur.execute(
                     """UPDATE observations SET value = value / %s, revised_at = now()
-                       WHERE series_id = %s AND obs_date = %s AND dims = %s::jsonb""",
-                    [(r["f"], r["series_id"], r["obs_date"], _json(r["dims"])) for r in rows],
-                )
-        return len(rows)
+                       WHERE series_id = %s AND obs_date = %s AND dims = '{}'::jsonb AND value = %s""",
+                    (factor, series_id, day, printed))
+                if not cur.rowcount:
+                    continue
+                n += 1
+                # printed <-> rescaled is our correction, not a revision by SBP
+                cur.execute(
+                    """DELETE FROM observation_revisions WHERE series_id = %s AND obs_date = %s AND source IS NULL
+                         AND value IN (%s, %s::numeric / %s)""", (series_id, day, printed, printed, factor))
+                cur.execute(
+                    """INSERT INTO obs_scale_corrections (series_id, obs_date, dims, old_value, new_value, factor)
+                       SELECT %(s)s, %(d)s, '{}'::jsonb, %(p)s, %(p)s::numeric / %(f)s, %(f)s
+                       WHERE NOT EXISTS (SELECT 1 FROM obs_scale_corrections WHERE series_id = %(s)s AND obs_date = %(d)s)""",
+                    {"s": series_id, "d": day, "p": printed, "f": factor})
+        return n
+
+    def _flag_unit_slips(self) -> int:
+        """Record points that look like a unit slip as leads and alert on the new ones. Never
+        changes a value: a flow of 0.3 between two of 300 is usually just a small month."""
+        new = []
+        with db.connection() as conn, conn.cursor() as cur:
+            for r in db.query(_SCALE_SLIPS):
+                cur.execute(
+                    """INSERT INTO dq_findings (series_id, obs_date, dims, detector, tier, our_value, context)
+                       VALUES (%s, %s, %s, 'unit_slip', 3, %s, %s)
+                       ON CONFLICT (series_id, obs_date, dims, detector) DO NOTHING""",
+                    (r["series_id"], r["obs_date"], _json(r["dims"]), r["value"],
+                     _json({"prev": float(r["pv"]), "next": float(r["nv"]), "factor": float(r["f"])})))
+                if cur.rowcount:
+                    new.append(f"{r['series_id']} {r['obs_date']}: {float(r['value']):g} "
+                               f"between {float(r['pv']):g} and {float(r['nv']):g}")
+        if new:
+            more = f"; …+{len(new) - 10} more" if len(new) > 10 else ""
+            alerting.alert(
+                f"{self.name}: {len(new)} possible unit slip(s), nothing changed",
+                "Check each against the publisher's own totals; add it to CONFIRMED_SLIPS only if they "
+                "prove it. " + "; ".join(new[:10]) + more)
+        return len(new)
 
 
 def _json(v) -> str:

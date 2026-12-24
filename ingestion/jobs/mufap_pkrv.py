@@ -17,9 +17,9 @@ Recent daily files are small CSVs:
     20Y,12.39,0.05
 
 We ingest the Mid Rate per tenor as `pkrv.<tenor>` (e.g. pkrv.3m, pkrv.10y). The
-observation date comes from the file Title (PKRV + DDMMYYYY). Older months are
-published as .xlsx and are skipped here (daily CSVs cover 2022-02 onward);
-xlsx backfill can be added later.
+observation date comes from the file Title (PKRV + DDMMYYYY). Some days are an
+Excel workbook, and from 2022 to early 2024 the sheet is the brokers' panel under
+several headers (parse_pkrv_csv).
 
 Licensing: PKRV are FMAP/MUFAP benchmark rates that can carry redistribution
 terms. Per confirmation from the operator, these series are published active.
@@ -30,7 +30,7 @@ import csv
 import io
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 
 from ingestion.framework import FetchedFile, IngestionJob, Record
 
@@ -48,12 +48,71 @@ PKISRV_TENORS = ["1m", "3m", "6m", "9m", "1y"]
 
 # Older files (to early 2024) are a panel of broker quotes with day-bucket tenors:
 # "TENOR,AHL,ALFA,BCAP,...,FMAP" / "0-7days,21.75,..." — the PKRV is the FMAP column.
+_AVERAGE = ("fmap", "avg", "average", "avg rate")
 _DAY_BUCKETS = {"0-7": "1w", "8-15": "2w", "16-30": "1m", "31-60": "2m", "61-90": "3m",
                 "91-120": "4m", "121-180": "6m", "181-270": "9m", "271-365": "1y"}
 
 
+def daily_files(items: list[dict], prefix: str) -> list[tuple[date, str]]:
+    """[(day, url)] of a prefix's daily files in MUFAP's list, newest first; for a day with two files the later one
+    comes last, so it is the one kept. The day is the title's, unless the file's name and the list's own date both
+    say another: 'PKRV24072024' is also the title of 24 July 2023. Pure."""
+    out: list[tuple[date, int, str]] = []
+    for item in items:
+        path = str(item.get("FilePath", ""))
+        m = re.match(rf"^{prefix}(\d{{8}})$", str(item.get("Title", "")).strip())
+        if not m or not path.lower().split("?")[0].endswith((".csv", ".xlsx", ".xls")):
+            continue
+        try:
+            day = datetime.strptime(m.group(1), "%d%m%Y").date()
+        except ValueError:
+            continue
+        named = re.search(rf"/{prefix}(\d{{8}})", path)
+        listed = re.search(r"\d+", str(item.get("Date", "")))
+        if named and listed and named.group(1) != m.group(1):
+            pkt = (datetime.fromtimestamp(int(listed.group()) / 1000, timezone.utc) + timedelta(hours=5)).date()
+            day = pkt if f"{pkt:%d%m%Y}" == named.group(1) else day
+        out.append((day, int(item.get("PkId") or 0), FILE_BASE + path))
+    return [(d, url) for d, _, url in sorted(out, key=lambda t: (-t[0].toordinal(), t[1]))]
+
+
+def file_text(content: bytes) -> str:
+    """A MUFAP price or yield file as CSV text: some days are an Excel workbook (now and then named .csv), a few of
+    2022 the terminal's own page with the columns kept apart by spaces."""
+    if content[:4] == b"PK\x03\x04":
+        import openpyxl
+
+        sheet = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True).worksheets[0]
+        out = io.StringIO()
+        csv.writer(out).writerows([f"{c:%Y-%m-%d}" if isinstance(c, datetime) else round(c, 6) if isinstance(c, float)
+                                   else c for c in row] for row in sheet.iter_rows(values_only=True))
+        return out.getvalue()
+    if b"schemas-microsoft-com:office:spreadsheet" in content[:500]:  # 18 March 2026: the workbook saved as XML (.xls)
+        import xml.etree.ElementTree as ET
+
+        ss, out = "{urn:schemas-microsoft-com:office:spreadsheet}", io.StringIO()
+        for row in ET.fromstring(content).find(f"{ss}Worksheet").iter(f"{ss}Row"):
+            cells: list[str] = []
+            for cell in row.iter(f"{ss}Cell"):
+                cells += [""] * (int(cell.get(f"{ss}Index", 0)) - 1 - len(cells))  # empty cells are left out
+                data = cell.find(f"{ss}Data")
+                value = "" if data is None else "".join(data.itertext())
+                number = data is not None and data.get(f"{ss}Type") == "Number"
+                cells.append(str(round(float(value), 6)) if number else value[:10] if data is not None
+                             and data.get(f"{ss}Type") == "DateTime" else value)
+            csv.writer(out).writerow(cells)
+        return out.getvalue()
+    text = content.decode("utf-16" if content[:2] == b"\xff\xfe" else "utf-8", errors="replace")
+    if "," not in text:
+        text = re.sub(r"(?<=\d)[ \t]+(?=\d)|[ \t]{2,}", ",", re.sub(r"(?m)^[ \t]+(?=\d)", "", text))
+    return text
+
+
 def _norm_tenor(text: str) -> str | None:
-    """'1 - Month' / '10Y' / '6-Month' / '0-7days' -> '1m' / '10y' / '6m' / '1w'."""
+    """'1 - Month' / '10Y' / '6-Month' / '0-7days' -> '1m' / '10y' / '6m' / '1w'. Pure."""
+    s = re.fullmatch(r"(\d+)\s*s", text.strip().lower())  # '1s' … '9s' in June-August 2023: months, between 2wk and 1y
+    if s:
+        return f"{s.group(1)}m"
     b = re.match(r"^\s*(\d+)\s*-\s*(\d+)\s*days?\s*$", text.strip().lower())
     if b:
         return _DAY_BUCKETS.get(f"{b.group(1)}-{b.group(2)}")
@@ -68,12 +127,18 @@ def parse_pkrv_csv(text: str, obs_date: date) -> list[Record]:
     """Parse a daily PKRV CSV (Tenor,Mid Rate,Change) into per-tenor records. Pure."""
     reader = csv.reader(io.StringIO(text))
     rows = [r for r in reader if r]
+    if any("kibor" in (c or "").lower() for r in rows[:3] for c in r):
+        raise ValueError("not a PKRV CSV (a KIBOR sheet under a PKRV title)")
     # Locate the 'Tenor' header row — older issues carry preamble/title lines
     # above it rather than starting with the header.
     header_idx = None
     for i, row in enumerate(rows[:10]):
         first = (row[0] or "").strip().lower() if row else ""
         if "tenor" in first or first == "userid":  # "userid": the 2022-24 broker-panel files
+            header_idx = i
+            break
+        # June-October 2023 and some days of 2022: the panel without a word over the tenors
+        if not first and any((c or "").strip().lower() in _AVERAGE for c in row):
             header_idx = i
             break
     if header_idx is None:
@@ -84,7 +149,7 @@ def parse_pkrv_csv(text: str, obs_date: date) -> list[Record]:
     header = [(c or "").strip().lower() for c in rows[header_idx]]
     col = next((i for i, c in enumerate(header) if c.startswith("mid")), None)
     if col is None:
-        col = next((i for i, c in enumerate(header) if c in ("fmap", "avg", "average")), None)
+        col = next((i for i, c in enumerate(header) if c in _AVERAGE), None)
     if col is None:
         if len([c for c in header if c]) > 3:
             raise ValueError(f"PKRV CSV with an unknown rate column: {header}")
@@ -93,7 +158,7 @@ def parse_pkrv_csv(text: str, obs_date: date) -> list[Record]:
     for row in rows[header_idx + 1:]:
         if len(row) <= col:
             continue
-        tenor = _norm_tenor(row[0])
+        tenor = _norm_tenor(next((c for c in row if (c or "").strip()), ""))
         if tenor is None or not re.match(r"^\d+[wmy]$", tenor):
             continue
         try:
@@ -158,24 +223,6 @@ class MufapPkrvJob(IngestionJob):
         resp = self._post_json(LIST_URL, {"fk_HeaderSubMenuTabId": PKRV_TAB_ID})
         return json.loads(resp)["data"]
 
-    def _curve_files(self, items: list[dict], prefix: str) -> list[tuple[date, str]]:
-        """[(obs_date, file_url)] for a curve's daily CSVs, newest first."""
-        rx = re.compile(rf"^{prefix}(\d{{8}})$")
-        out: list[tuple[date, str]] = []
-        for item in items:
-            title = str(item.get("Title", "")).strip()
-            path = str(item.get("FilePath", ""))
-            m = rx.match(title)
-            if not m or not path.lower().endswith(".csv"):
-                continue
-            try:
-                d = datetime.strptime(m.group(1), "%d%m%Y").date()
-            except ValueError:
-                continue
-            out.append((d, FILE_BASE + path))
-        out.sort(key=lambda t: t[0], reverse=True)
-        return out
-
     def _post_json(self, url: str, body: dict) -> str:
         from ingestion import http_client
 
@@ -185,7 +232,7 @@ class MufapPkrvJob(IngestionJob):
         items = self._all_files()
         out: list[FetchedFile] = []
         for prefix, _sp, _parser in _CURVES:
-            files = self._curve_files(items, prefix)
+            files = daily_files(items, prefix)
             if not backfill:
                 files = files[:INCREMENTAL_FILES]
             for d, url in files:
@@ -197,7 +244,7 @@ class MufapPkrvJob(IngestionJob):
         return out
 
     def parse(self, f: FetchedFile) -> list[Record]:
-        text = f.content.decode("utf-8", errors="replace")
+        text = file_text(f.content)
         # Dispatch by filename prefix — longest prefix first so PKISRV beats PKRV.
         for prefix, _sp, parser in sorted(_CURVES, key=lambda c: -len(c[0])):
             if f.filename.upper().startswith(prefix):

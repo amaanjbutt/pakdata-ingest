@@ -99,7 +99,7 @@ class MufapTfcValuationsJob(IngestionJob):
 
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         items = json.loads(self._post_json(LIST_URL, {"fk_HeaderSubMenuTabId": TAB_ID}))["data"]
-        pdfs = [i for i in items if str(i.get("FilePath", "")).lower().endswith(".pdf")]
+        pdfs = [i for i in items if str(i.get("FilePath", "")).lower().split("?")[0].endswith(".pdf")]
         # The list is oldest-first; take the newest for an incremental run.
         pdfs = pdfs if backfill else pdfs[-INCREMENTAL_FILES:]
         out: list[FetchedFile] = []

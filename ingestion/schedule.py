@@ -64,8 +64,10 @@ SCHEDULES: list[Schedule] = [
              expected_interval=timedelta(days=3)),
     Schedule("amis_prices_all", {"hour": 3, "minute": 30, "day_of_week": "sun"},
              expected_interval=timedelta(days=9)),
-    # Sindh AMIS fruit & vegetable rates (reachable from the VPS), entered over the day.
-    Schedule("sindh_amis_prices", {"hour": 21, "minute": 45},
+    # Sindh AMIS fruit & vegetable rates (reachable from the VPS), entered over the day. Before Punjab's run:
+    # at 21:45 it waited for the job lock and was skipped whenever Punjab AMIS was slow (four evenings in a
+    # month, 2026-11-27 to 12-22).
+    Schedule("sindh_amis_prices", {"hour": 21, "minute": 15},
              expected_interval=timedelta(days=3)),
     # PCGA cotton arrivals by district (pcga.org answers the VPS): a report around the 3rd and the 18th
     # while the ginning factories work (July → April); a check re-reads the newest three twice a day.

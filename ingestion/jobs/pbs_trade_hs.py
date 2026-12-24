@@ -173,18 +173,23 @@ def pdf_lines(content: bytes):
         pdf = pdfplumber.open(io.BytesIO(content))
         pages = ([(w["x0"], w["top"], w["x1"], w["text"]) for w in p.extract_words()] for p in pdf.pages)
     for words in pages:
-        # cluster by baseline: a value can sit a point off its label (the D-10 PDFs)
-        line: list = []
-        y_line = None
-        for x0, y0, x1, t in sorted(words, key=lambda w: (w[1], w[0])):
-            if y_line is not None and y0 - y_line > 2.0:
-                yield sorted(line)
-                line = []
-            if not line:
-                y_line = y0
-            line.append((x0, x1, t))
-        if line:
+        yield from group_lines(words)
+
+
+def group_lines(words):
+    """(x0, y, x1, text) words of a page → lines, top to bottom. A line ends at a gap, not at a set
+    height: in the D-10 import PDFs last year's figures sit up to 3 points above the code they belong
+    to, with this year's in between (rows are 11 points apart). Pure."""
+    line: list = []
+    y_prev = None
+    for x0, y0, x1, t in sorted(words, key=lambda w: (w[1], w[0])):
+        if line and y0 - y_prev > 2.0:
             yield sorted(line)
+            line = []
+        y_prev = y0
+        line.append((x0, x1, t))
+    if line:
+        yield sorted(line)
 
 
 def text_lines(content: bytes):

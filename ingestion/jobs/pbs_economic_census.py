@@ -28,6 +28,7 @@ import re
 from datetime import date
 
 from ingestion.framework import FetchedFile, IngestionJob, Record
+from ingestion.geo_pk import canon_district
 
 BASE = "https://www.pbs.gov.pk/wp-content/uploads/2020/07"
 OBS_DATE = date(2023, 12, 31)
@@ -126,37 +127,79 @@ def parse_national(content: bytes) -> list[Record]:
     return out
 
 
+# PSIC section by its first division. The size tables print the right code beside the wrong name for one
+# district (Khairpur, names one row up) and no name at all for three rows, so the code decides.
+_SECTIONS = {
+    1: "Agriculture, forestry and fishing", 5: "Mining and quarrying", 10: "Manufacturing",
+    35: "Electricity, gas, steam and air conditioning supply",
+    36: "Water supply; sewerage, waste management and remediation activities", 41: "Construction",
+    45: "Wholesale and retail trade; repair of motor vehicles and motorcycles", 49: "Transportation and storage",
+    55: "Accommodation and food service activities", 58: "Information and communication",
+    64: "Financial and insurance activities", 68: "Real estate activities",
+    69: "Professional, scientific and technical activities", 77: "Administrative and support service activities",
+    84: "Public administration and defence; compulsory social security", 85: "Education",
+    86: "Human health and social work activities", 90: "Arts, entertainment and recreation",
+    94: "Other service activities", 99: "Activities of extraterritorial organizations and bodies",
+}
+
+
+def _section(code, desc) -> str | None:
+    """The sector of a row; None for the district's total, which has neither code nor name."""
+    m = re.match(r"\d+", str(code or "").strip())
+    if m and int(m.group()) in _SECTIONS:
+        return _SECTIONS[int(m.group())]
+    return _sector(desc) if isinstance(desc, str) else None
+
+
+def _district(label: str, province: str) -> str:
+    """One name per district: PBS spells 13 of them differently in its two tables (Jhung / Jhang)."""
+    hit = canon_district(label, province)
+    return hit[1] if hit and hit[0] == province else _title(label)
+
+
+def _blocks(rows: list[list], province: str):
+    """(district, {sector: (first value, second value)}) for each district block of a sheet."""
+    district, block, blank = None, {}, []
+
+    def done():
+        blank.sort(key=lambda v: v[0])
+        if blank:
+            block["All sectors"] = blank.pop()
+        if blank:  # Lahore's size table leaves the "others" row without its name
+            block.setdefault("Others", blank.pop())
+        return district, dict(block)
+
+    for r in rows:
+        nonnull = [c for c in r if c is not None]
+        if len(nonnull) == 1 and isinstance(nonnull[0], str) and nonnull[0].isupper() \
+                and not nonnull[0].startswith("TABLE"):
+            if block or blank:
+                yield done()
+            district, block, blank = _district(nonnull[0], province), {}, []
+            continue
+        if district is None or len(r) < 5 or (a := _int(r[3])) is None:
+            continue
+        sector = _section(r[2], r[1])
+        if sector:
+            block[sector] = (a, _int(r[4]))
+        elif r[0] is None:
+            blank.append((a, _int(r[4])))
+    if block or blank:
+        yield done()
+
+
 def parse_districts(content: bytes, province: str, size: bool = False) -> list[Record]:
     out: list[Record] = []
     for _, rows in _rows(content):
-        district = None
-        for r in rows:
-            first = next((c for c in r if c is not None), None)
-            nonnull = [c for c in r if c is not None]
-            if len(nonnull) == 1 and isinstance(first, str) and first.isupper() and not first.startswith("TABLE"):
-                district = _title(first)
-                continue
-            if district is None or len(r) < 5:
-                continue
-            a, b = _int(r[3]), _int(r[4])
-            if a is None:
-                continue
-            if r[0] is None and r[1] is None:  # the block's total row
-                sector = "All sectors"
-            elif isinstance(r[1], str):
-                sector = _sector(r[1])
-            else:
-                continue
-            dims = {"province": province, "district": district, "sector": sector}
-            if size:
-                out.append(Record("regional.econ_census.establishments_by_size", OBS_DATE, a, {**dims, "size": "under 10"}))
-                if b is not None:
-                    out.append(Record("regional.econ_census.establishments_by_size", OBS_DATE, b,
-                                      {**dims, "size": "10 and above"}))
-            else:
-                out.append(Record("regional.econ_census.establishments", OBS_DATE, a, dims))
-                if b is not None:
-                    out.append(Record("regional.econ_census.workforce", OBS_DATE, b, dims))
+        for district, block in _blocks(rows, province):
+            for sector, (a, b) in block.items():
+                dims = {"province": province, "district": district, "sector": sector}
+                if size:
+                    pairs = [("establishments_by_size", a, {**dims, "size": "under 10"}),
+                             ("establishments_by_size", b, {**dims, "size": "10 and above"})]
+                else:
+                    pairs = [("establishments", a, dims), ("workforce", b, dims)]
+                out += [Record(f"regional.econ_census.{sid}", OBS_DATE, v, d) for sid, v, d in pairs if v is not None]
     if not out:
         raise ValueError(f"no district rows parsed for {province}")
     return out

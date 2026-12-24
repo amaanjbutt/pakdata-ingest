@@ -181,7 +181,8 @@ def signature(name: str) -> tuple:
     n = name.lower().replace("(0c)", "(oc)").replace("(o0)", "(oc)").replace("（", "(")
     tags = tuple(sorted(set(re.findall(r"\((cc|oc|hsd)\)", n))))
     units = tuple(re.sub(r"\s", "", u) for u in re.findall(r"unit\s*-?\s*(\d+(?:\s*-\s*\d+)?)", n))
-    limit = tuple(re.findall(r"\b(upto|above)\b", n))
+    # the scan often drops the space ("Above61,904MWh") or misreads a letter ("Uplo61,904", "abovo152,375")
+    limit = tuple(re.findall(r"\(\s*(ab|up)", n))
     return tags, units, limit
 
 
@@ -257,3 +258,22 @@ class IsmoMeritOrderJob(IngestionJob):
 
     def parse(self, f: FetchedFile) -> list[Record]:
         return to_records(json.loads(f.content))
+
+    def upsert(self, validated: list[tuple[Record, bool]]) -> int:
+        n = super().upsert(validated)
+        # Every run reads every order, and a plant's spelling comes from all the orders together, so a new
+        # order can rename an old row. What an order no longer yields under its old name goes: kept, it is the
+        # same plant twice ("LIBERTYPower(Above61.904MW" beside "Liberty Power Daharki").
+        now = {(r.series_id, r.obs_date, json.dumps(r.dims, sort_keys=True)) for r, _ in validated}
+        dates = sorted({r.obs_date for r, _ in validated})
+        from app import db
+
+        held = db.query("SELECT series_id, obs_date, dims FROM observations "
+                        "WHERE series_id LIKE 'energy.power.merit_order.%%' AND obs_date = ANY(%s)", (dates,))
+        gone = [h for h in held if (h["series_id"], h["obs_date"], json.dumps(h["dims"], sort_keys=True)) not in now]
+        if len(gone) > 0.1 * len(held):
+            raise ValueError(f"{len(gone)} of {len(held)} stored merit-order rows are missing from this reading")
+        with db.connection() as conn, conn.cursor() as cur:
+            cur.executemany("DELETE FROM observations WHERE series_id = %s AND obs_date = %s AND dims = %s::jsonb",
+                            [(h["series_id"], h["obs_date"], json.dumps(h["dims"])) for h in gone])
+        return n

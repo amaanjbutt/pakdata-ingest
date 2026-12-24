@@ -410,6 +410,8 @@ def _write_source_values(job, sid: str, src: dict[date, float | None], stats: Co
             if d.kind in ("value", "missing_ours") and d.obs_date not in fixed]
     if not recs:
         return
+    # Points the sync should have brought. A number that stays high means it marks series done too early.
+    stats["points_we_lacked"] += sum(1 for d in diffs if d.kind == "missing_ours" and d.obs_date not in fixed)
     real_alert = framework.alerting.alert
     framework.alerting.alert = lambda subject, body="": _ALERTS.append(f"{subject}: {body}"[:300])
     try:

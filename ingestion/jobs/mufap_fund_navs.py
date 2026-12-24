@@ -14,6 +14,11 @@ Each daily run upserts the fund metadata and appends that day's NAV row.
 series (nested Table1: entryDate, netval — often 7,000+ points back to inception).
 Resumable (skips funds already backfilled); historical points carry NAV only and
 never overwrite offer/repurchase captured by the daily snapshot.
+
+The daily table shows only each fund's latest NAV, so a day on which MUFAP let no
+runner through is gone from it the next day. `fill_missing` puts those days back from
+the fund's history; `mufap_fund_portfolio` calls it every week with the response it
+has already downloaded for the fund (no extra request).
 """
 from __future__ import annotations
 
@@ -21,7 +26,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from bs4 import BeautifulSoup
 
@@ -34,6 +39,8 @@ HISTORY_URL = "https://www.mufap.com.pk/AMC/GetFundDetailbyAMCByDate"
 # A fund is considered already-backfilled if it has at least this many NAV rows
 # (so a resumed --backfill skips funds it already pulled full history for).
 _BACKFILLED_MIN_ROWS = 30
+# How far back `fill_missing` compares a fund's history with ours and fills it.
+FILL_DAYS = 400
 _FUNDID_RE = re.compile(r"FundID=(\d+)")
 _HEADERS = ["sector", "amc", "fund", "category", "inception date", "offer",
             "repurchase", "nav", "validity date"]
@@ -146,6 +153,50 @@ def clean_nav_series(pts: list[tuple[date, float]]) -> list[tuple[date, float]]:
                 continue
         keep.append((d, v))
     return keep
+
+
+def _same(a: float, b: float) -> bool:
+    return abs(a - b) <= max(abs(a), abs(b)) * 1e-6 + 1e-12
+
+
+def missing_navs(stored: dict[date, float], history: list[tuple[date, float]],
+                 quarantined: set[date] = frozenset(), today: date | None = None) -> list[tuple[date, float]]:
+    """The NAVs of the last FILL_DAYS that MUFAP's history of a fund has and we don't. Pure.
+
+    MUFAP's history serves another fund's series for a few ids, so it is used only when it is
+    this fund's: the latest shared day equals what the daily table gave us, and so do 99 % of
+    the shared days (the rule of `scripts/dq_audit.history_trusted`). Points the nightly check
+    quarantined stay out."""
+    today = today or date.today()
+    since = today - timedelta(days=FILL_DAYS)
+    src = {d: v for d, v in history if since <= d <= today}
+    shared = [d for d in src if stored.get(d) is not None]
+    if len(shared) < 5 or not _same(stored[max(shared)], src[max(shared)]):
+        return []
+    if sum(_same(stored[d], src[d]) for d in shared) < 0.99 * len(shared):
+        return []
+    return sorted((d, v) for d, v in src.items() if d not in stored and d not in quarantined)
+
+
+def fill_missing(fund_id: int, json_text: str) -> int:
+    """Store the days `missing_navs` finds in a GetFundDetailbyAMCByDate response. Inserts only:
+    a stored NAV is never touched. Returns the number of days added."""
+    history = parse_nav_history(json_text)
+    if not history:
+        return 0
+    since = date.today() - timedelta(days=FILL_DAYS)
+    stored = {r["obs_date"]: float(r["nav"]) if r["nav"] is not None else None for r in db.query(
+        "SELECT obs_date, nav FROM fund_navs WHERE fund_id = %(f)s AND obs_date >= %(s)s", {"f": fund_id, "s": since})}
+    held_back: set[date] = set()
+    if db.query_one("SELECT to_regclass('fund_navs_quarantine') AS t")["t"]:
+        held_back = {r["obs_date"] for r in db.query(
+            "SELECT obs_date FROM fund_navs_quarantine WHERE fund_id = %(f)s", {"f": fund_id})}
+    new = missing_navs(stored, history, held_back)
+    if new:
+        with db.connection() as conn, conn.cursor() as cur:
+            cur.executemany("INSERT INTO fund_navs (fund_id, obs_date, nav, revised_at) VALUES (%s, %s, %s, now()) "
+                            "ON CONFLICT (fund_id, obs_date) DO NOTHING", [(fund_id, d, v) for d, v in new])
+    return len(new)
 
 
 class MufapFundNavsJob(IngestionJob):

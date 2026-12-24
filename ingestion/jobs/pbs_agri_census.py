@@ -28,6 +28,7 @@ import re
 from datetime import date
 
 from ingestion.framework import FetchedFile, IngestionJob, Record
+from ingestion.geo_pk import canon_district
 
 BASE = "https://www.pbs.gov.pk/wp-content/uploads/2020/07"
 FILES = {"livestock": "Table_6_District.xls", "farms": "Table_3_District.xls",
@@ -79,7 +80,9 @@ class _Geo:
         if lab.endswith(" DIVISION") or self.province is None:
             return None
         name = re.sub(r" DISTRICT$", "", lab)
-        return {"province": self.province, "district": " ".join(w.capitalize() for w in name.split())}
+        hit = canon_district(name, self.province)  # CHOLISTAN AREA is no district: it keeps its own name
+        return {"province": self.province,
+                "district": hit[1] if hit else " ".join(w.capitalize() for w in name.split())}
 
 
 def _rows_xls(content: bytes) -> list[list]:

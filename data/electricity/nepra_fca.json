@@ -4959,7 +4959,7 @@
   {
    "disco": "HAZECO",
    "month": "2025-08",
-   "value": 0.0881,
+   "value": 0.0851,
    "decision": "fca-2025-10-14-919ba529",
    "page": 9
   },
@@ -5008,7 +5008,7 @@
   {
    "disco": "SEPCO",
    "month": "2025-08",
-   "value": -0.0266,
+   "value": -0.0286,
    "decision": "fca-2025-10-14-919ba529",
    "page": 9
   },
@@ -5512,7 +5512,7 @@
   {
    "disco": "IESCO",
    "month": "2026-03",
-   "value": -0.2109,
+   "value": -0.2909,
    "decision": "fca-2026-05-05-9b16a3a6",
    "page": 8
   },
@@ -5778,7 +5778,7 @@
   {
    "disco": "SEPCO",
    "month": "2026-06",
-   "value": 0.9381,
+   "value": 0.9384,
    "decision": "fca-2026-08-07-3582daa3",
    "page": 8
   },

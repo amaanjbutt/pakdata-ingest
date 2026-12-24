@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date
 
-from app import db
+from app import brand, db
 from ingestion.framework import IngestionJob
 
 # A city needs at least this many base-week items to yield a meaningful index.
@@ -94,7 +94,7 @@ class CostOfLivingJob(IngestionJob):
             f"Cost-of-living index for {label}: the unweighted mean of SPI "
             f"essential-item price relatives, rebased to 100 at the week of "
             f"{base.isoformat()} (basket of {basket_n} items). Tracks essential-"
-            f"goods inflation for {label}. Source: PBS SPI, computed by PakData."
+            f"goods inflation for {label}. Source: PBS SPI, computed by {brand.NAME}."
         )
         db.execute(
             """INSERT INTO series (id, module, name, description, unit, frequency, source, tier, is_active)
