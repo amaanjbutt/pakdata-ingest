@@ -1,4 +1,5 @@
-"""The scale of EasyData datasets whose API unit is a bare currency (`usd`, `pkr`) or a bare number (`count`).
+"""The scale of EasyData datasets whose API unit is a bare currency (`usd`, `pkr`), a bare number (`count`) or
+"Percent" for something that is not per cent.
 
 EasyData's metadata names the currency but not the scale, so ~2,800 series were stored as `usd` /
 `pkr` although SBP publishes most of them in millions (a $6.2 bn bond stock read as "$6,156"). Each
@@ -10,6 +11,10 @@ spliced history listed in `easydata_splices.csv` (see SPLICED).
 The API says "Number" for true counts, for counts in thousands or millions and for rates alike, so 292.8 mn
 deposit accounts read as "292,843" and life expectancy as "68.2 count". COUNT_DATASETS / COUNT_SERIES hold
 the ones SBP's bulletin or handbook states otherwise; every other `count` series is a true count.
+
+The API also says "Percent" for shares of 1, for ratios and for days: a 6.2 % share of answers is served as 0.062 and
+a current ratio of 1.2 as 1.2. PERCENT_DATASETS / PERCENT_SERIES hold those; the other `percent` series are per cent, but
+for a few listed in docs/backlog.md (DQ-17). The values stay as SBP serves them: only the unit says what they are.
 """
 from __future__ import annotations
 
@@ -395,16 +400,65 @@ COUNT_SERIES: dict[str, tuple[str, str]] = {
     sid: (unit, evidence) for unit, evidence, ids in _COUNT_GROUPS for sid in ids.split()
 }
 
-# units that carry no scale — the only ones this registry may replace
+_FSA_NF = _HB + "FSA_NFS_2023.xlsx"   # Financial Statements Analysis of Companies (Non-Financial)
+_FSA_F = _HB + "publications/Flag_A_FSA_F_2024.xlsx"   # Financial Statement Analysis of the Financial Sector
+_DP = "2026-12-25"
+
+# A share or proportion between 0 and 1. The site shows it as a percentage; the API gives SBP's number.
+SHARE = "share_of_1"
+
+# dataset code -> (unit, what SBP publishes, date checked): every `percent` series of the dataset is in this unit
+PERCENT_DATASETS: dict[str, tuple[str, str, str]] = {
+    "TS_GP_RL_CCSSTR_M": (SHARE, "Consumer Confidence Survey answers by city, which SBP's own dataset describes as "
+                          "'the positive and negative proportions of responses': over 120,934 city-months positive + "
+                          "negative is never above 1 and equals 1 in 191. The national table TS_GP_RL_CCSIND_M is in "
+                          "per cent (positive + negative = 21 to 77) and keeps `percent`", _DP),
+}
+
+# (unit, evidence, ids): single series of a table whose other `percent` series are per cent
+_PERCENT_GROUPS: tuple[tuple[str, str, str], ...] = (
+    ("ratio", f"{_FSA_NF} sheet By_Sectors, all companies, 2023, each ratio with its formula: current ratio 'B to E' "
+     "= 1.2013, asset turnover = 1.0119. Lines in per cent say 'as %'; debt to assets does too, but SBP prints 0.6828, "
+     "which is the ratio its formula gives", """
+        corporate.asset_turnover_non_financial_listed_companie corporate.financial_leverage_non_financial_listed_comp
+        corporate.current_ratio_non_financial_listed_companies_2 corporate.quick_ratio_non_financial_listed_companies
+        corporate.cash_current_liabilities_non_financial_liste corporate.inventory_turnover_ratio_non_financial_liste
+        corporate.receivables_turnover_ratio_non_financial_lis corporate.payable_turnover_ratio_non_financial_listed
+        corporate.working_capital_turnover_ratio_non_financial corporate.cs_operations_sales_ratio_non_financial_list
+        corporate.cash_return_equity_ratio_non_financial_liste corporate.cash_income_ratio_non_financial_listed_compa
+        corporate.debt_coverage_ratio_non_financial_listed_com corporate.dividend_payout_ratio_non_financial_listed_c
+        corporate.debt_equity_ratio_non_financial_listed_compa corporate.debt_assets_ratio_non_financial_listed_compa
+        corporate.debt_capital_ratio_non_financial_listed_comp corporate.interest_cover_ratio_non_financial_listed_co"""),
+    ("days", f"{_FSA_NF} sheet By_Sectors: days in inventory '365 to AC1' = 43.61 in 2023, and the days in "
+     "receivables, days in payables and cash conversion cycle built the same way", """
+        corporate.no_days_inventory_ratio_non_financial_listed corporate.no_days_receivables_ratio_non_financial_list
+        corporate.no_days_payable_ratio_non_financial_listed_c corporate.cash_conversion_cycle_ratio_non_financial_li"""),
+    ("ratio", f"{_FSA_F} sheets 5, 6 and 7 (investment banks, modarabas, exchange companies) print '(times)' on these "
+     "lines: current assets to current liabilities of investment banks 2020 = 1.2026", """
+        money.current_assets_current_liabilities money.total_liabilities_total_assets
+        money.cash_generated_operating_activities_profit_a_2
+        money.current_assets_current_liabilities_modarba_c money.total_liabilities_total_assets_modarba_compa
+        money.cash_generated_operating_activities_profit_a_3 money.cash_generated_operating_activities_current_2
+        money.operating_expenses_net_income_excahnge money.current_assets_current_liabilities_excahnge
+        money.cash_generated_operating_activities_profit_a money.cash_generated_operating_activities_current"""),
+)
+PERCENT_SERIES: dict[str, tuple[str, str]] = {
+    sid: (unit, evidence) for unit, evidence, ids in _PERCENT_GROUPS for sid in ids.split()
+}
+
+# units that say too little (or, for `percent`, the wrong thing) — the only ones this registry may replace
 BARE = ("usd", "pkr")
 COUNT = "count"
+PERCENT = "percent"
 SCALE = {"usd_th": 1e3, "usd_mn": 1e6, "pkr_th": 1e3, "pkr_mn": 1e6, "pkr_bn": 1e9}
 
 
 def scaled_unit(dataset_code: str | None, series_id: str, unit: str) -> str:
-    """The verified unit for a series still on a bare currency or a bare number, else `unit` unchanged."""
+    """The verified unit for a series still on a bare currency, a bare number or SBP's "Percent", else `unit` unchanged."""
     if unit == COUNT:
         return (COUNT_SERIES.get(series_id) or COUNT_DATASETS.get(dataset_code or "") or (unit,))[0]
+    if unit == PERCENT:
+        return (PERCENT_SERIES.get(series_id) or PERCENT_DATASETS.get(dataset_code or "") or (unit,))[0]
     if unit not in BARE or series_id in PER_UNIT or dataset_code not in VERIFIED:
         return unit
     return VERIFIED[dataset_code][0]

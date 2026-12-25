@@ -14,9 +14,8 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Iterable
 
-import httpx
-
 from app import db
+from app.services import safe_post
 
 log = logging.getLogger("pakdata.webhooks")
 
@@ -109,10 +108,8 @@ def deliver_for_series(series_ids: Iterable[str]) -> int:
         }
         status = None
         try:
-            resp = httpx.post(h["url"], content=body, headers=headers, timeout=DELIVERY_TIMEOUT)
-            status = resp.status_code
-            if resp.is_success:
-                delivered += 1
+            status = safe_post.post(h["url"], body, headers, DELIVERY_TIMEOUT)
+            delivered += 200 <= status < 300
         except Exception as exc:  # noqa: BLE001
             log.info("webhook %s delivery failed: %s", h["id"], exc)
         try:

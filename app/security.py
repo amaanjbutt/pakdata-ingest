@@ -50,12 +50,17 @@ def hash_key(plaintext: str) -> str:
 
 import base64  # noqa: E402
 
-_PBKDF2_ITER = 200_000
+_PBKDF2_ITER = 600_000  # OWASP's figure for PBKDF2-SHA256; older hashes are redone at the next sign-in
+_NOBODY = f"pbkdf2_sha256${_PBKDF2_ITER}$" + "A" * 22 + "==$" + "A" * 43 + "="
+
+
+def _pbkdf2(password: str, salt: bytes, iterations: int) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, iterations)
 
 
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, _PBKDF2_ITER)
+    dk = _pbkdf2(password, salt, _PBKDF2_ITER)
     return (
         f"pbkdf2_sha256${_PBKDF2_ITER}$"
         f"{base64.b64encode(salt).decode()}${base64.b64encode(dk).decode()}"
@@ -63,16 +68,22 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored: str | None) -> bool:
-    if not stored:
-        return False
+    """Takes the same time whether the password is wrong, the account signs in with Google only
+    (`stored` empty), or there is no such account: how long a refusal takes must not say which."""
+    known = bool(stored)
     try:
-        _algo, iters, salt_b64, dk_b64 = stored.split("$")
-        salt = base64.b64decode(salt_b64)
-        expected = base64.b64decode(dk_b64)
-        dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, int(iters))
-        return secrets.compare_digest(dk, expected)
+        _algo, iters, salt_b64, dk_b64 = (stored or _NOBODY).split("$")
+        salt, n = base64.b64decode(salt_b64), int(iters)
+        same = secrets.compare_digest(_pbkdf2(password, salt, n), base64.b64decode(dk_b64))
+        if n < _PBKDF2_ITER:
+            _pbkdf2(password, salt, _PBKDF2_ITER - n)
+        return known and same
     except Exception:
         return False
+
+
+def outdated_hash(stored: str | None) -> bool:
+    return bool(stored) and int(stored.split("$")[1]) < _PBKDF2_ITER
 
 
 # ---- sessions (dashboard login) --------------------------------------------
@@ -105,6 +116,12 @@ def resolve_session(token: str | None) -> str | None:
 def delete_session(token: str | None) -> None:
     if token:
         db.execute("DELETE FROM sessions WHERE token_hash = %s", (hash_key(token),))
+
+
+def delete_sessions(user_id: str, keep: str | None = None) -> int:
+    """Sign the account out everywhere, except on the device whose session token is `keep`."""
+    return db.execute("DELETE FROM sessions WHERE user_id = %s AND token_hash <> %s",
+                      (user_id, hash_key(keep) if keep else ""))
 
 
 
@@ -189,10 +206,9 @@ class Caller:
             self.tier = self.plan
 
 
-# A failed renewal shouldn't cut a paying customer off instantly. LemonSqueezy
-# retries the charge over a few days; we keep access alive until `period_end`
-# (their paid-through date) plus this grace, giving the retry time to succeed
-# before the key stops working.
+# A failed renewal shouldn't cut a paying customer off instantly. Kelviq retries the card for up to
+# 14 days; the plan stays this long after the missed payment was due (app/billing/service.py), and a
+# retry that works later gives it back at once.
 PAST_DUE_GRACE_DAYS = 3
 
 

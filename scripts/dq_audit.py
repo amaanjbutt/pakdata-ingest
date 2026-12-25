@@ -80,7 +80,7 @@ DETECTORS: dict[str, str] = {
       SELECT series_id, obs_date, dims, v AS our_value, tier,
              jsonb_build_object('prev', pv, 'next', nv) AS context
       FROM n
-      WHERE coalesce(unit, '') NOT IN ('percent') AND series_id NOT LIKE '%%app_dep%%'
+      WHERE coalesce(unit, '') NOT IN ('percent', 'share_of_1') AND series_id NOT LIKE '%%app_dep%%'
         AND v <> 0 AND pv <> 0 AND nv <> 0 AND sign(v) = sign(pv) AND sign(pv) = sign(nv)
         AND abs(pv / nv - 1) < 0.3 AND greatest(abs(v / pv), abs(pv / v)) > 3""",
     # Rates/percentages: far from both neighbours relative to the series' own typical move
@@ -110,6 +110,7 @@ DETECTORS: dict[str, str] = {
       FROM observations o JOIN series s ON s.id = o.series_id
       WHERE s.is_active AND o.value IS NOT NULL AND (
             (s.unit = 'percent' AND (o.value > 1000 OR o.value < -100))
+         OR (s.unit = 'share_of_1' AND (o.value > 1 OR o.value < 0))
          OR (s.unit IN ('index', 'count', 'gwh', 'metric ton', 'tbps') AND o.value < 0)
          OR (s.unit LIKE 'pkr_per_%%' AND o.value <= 0))""",
     # A series and its canonical twin disagree by >0.5% — only twins with the same frequency

@@ -84,7 +84,7 @@ WITH o AS (
   FROM observations o
   JOIN series s ON s.id = o.series_id
   WHERE s.is_active AND s.easydata_dataset_code IS NOT NULL
-    AND coalesce(s.unit, '') NOT IN ('percent', 'index', 'ratio')
+    AND coalesce(s.unit, '') NOT IN ('percent', 'share_of_1', 'index', 'ratio')
     AND s.id NOT LIKE '%%app_dep%%' AND s.name NOT ILIKE '%%percent%%' AND s.name NOT ILIKE '%%growth%%'
   WINDOW w AS (PARTITION BY o.series_id, o.dims ORDER BY o.obs_date)),
 c AS (

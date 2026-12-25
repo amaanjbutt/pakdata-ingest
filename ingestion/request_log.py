@@ -62,6 +62,8 @@ def ensure_partition(d: date) -> None:
 
 
 def _val(col: str, v: str):
+    # Postgres takes no NUL character: one `/v1/series/%00` would fail its whole batch, and every one after it.
+    v = v.replace("\x00", "")
     if v == "":
         return None
     if col == "ts":
@@ -160,6 +162,7 @@ def rollup(d: date | None = None) -> dict:
             # plans and limits: refusals kept 90 days, per-day use a year (docs/decisions.md 2026-12-06)
             cur.execute("DELETE FROM plan_events WHERE ts < now() - interval '90 days'")
             cur.execute("DELETE FROM plan_usage WHERE day < CURRENT_DATE - 366")
+            cur.execute("DELETE FROM sessions WHERE expires_at < now()")
         conn.commit()
     today = datetime.now(timezone.utc).date()
     for i in range(0, 3):

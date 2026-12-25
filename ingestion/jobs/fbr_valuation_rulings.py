@@ -22,9 +22,9 @@ code is a code of the tariff, and the header named a currency and unit. `parse_s
 ruling fared (parsed / partial: some values rejected / no_values / unreadable: no text and no
 OCR yet / missing: the PDF 404s).
 
-Claude transcriptions: the rulings the parser can't read (scans, garbled text layers, tables with
-brand / size / per-origin columns) were read from their page images by Claude (2026-11) into
-`backend/data/customs/valuation_rulings_claude.json`: per ruling the letter's date, the rulings it
+Transcriptions: the rulings the parser can't read (scans, garbled text layers, tables with
+brand / size / per-origin columns) were read from their page images by Claude and DeepSeek
+(2026-11, 2026-12; `scripts/claude_rulings/`) into `backend/data/customs/valuation_rulings_claude.json`: per ruling the letter's date, the rulings it
 supersedes and one row per value (item, variant, PCT and WeBOC codes, origin, value, unit, basis).
 A ruling in that file takes its rows from it (`text_source` 'claude'), and every row still passes the
 same checks: a positive value, a unit and an origin, an 8-digit code that is in the tariff, a WeBOC
@@ -43,6 +43,8 @@ year in the file name off by one, an unencoded comma); `pdf_candidates` tries th
 Vintages: a ruling stays in force until a later one says "This Ruling supersedes Valuation Ruling
 No. 2007/2025 dated …"; the superseded number is matched against FBR's list (the scanner's OCR
 often reads "/" as "1": "200712025") and the earlier ruling gets superseded_by / superseded_on.
+Rulings, publications and public notices are numbered apart, and FBR lists second copies, corrigenda and
+orders in revision under their ruling's number: `link_supersessions` says which listings a link reaches.
 Rows: `customs_valuation_rulings` (all listed), `customs_valuation_values`. FBR times out from
 the VPS and answers GitHub's runners → `customs.yml`.
 """
@@ -645,24 +647,53 @@ def pdf_candidates(url: str, number: str | None) -> list[str]:
     return seen
 
 
-def link_supersessions(rulings: list[Ruling], supersedes: dict[int, list[str]]) -> dict[int, tuple[int, date]]:
-    """{superseded ruling_id: (superseding ruling_id, its issue date)}. A number listed twice (FBR
-    re-used numbers across years only with a different year, so number/year is unique; duplicates
-    are uploads of one ruling) maps to its latest listing before the superseding ruling. Pure."""
+_STOP = {"determination", "customs", "custom", "value", "values", "valuation", "ruling", "rulings", "under",
+         "section", "1969", "origin", "origins", "with", "types", "kinds", "including", "other", "others",
+         "imported", "import", "goods", "items", "item", "type", "kind", "regarding", "read", "from", "into",
+         "their", "publication", "addendum", "corrigendum", "correction", "revision", "order", "advice", "made",
+         "dated", "vide", "terms", "clause", "clauses", "general", "against", "amendment", "proviso", "determined"}
+
+
+def goods_words(text: str | None) -> set[str]:
+    """Content words of a title or of a letter's goods, for telling two subjects apart. Pure."""
+    return {w for w in re.findall(r"[a-z]{4,}", (text or "").lower()) if w not in _STOP}
+
+
+def link_supersessions(rulings: list[Ruling], supersedes: dict[int, list[str]],
+                       empty: set[int] = frozenset()) -> dict[int, tuple[int, date]]:
+    """{superseded ruling_id: (superseding ruling_id, its issue date)}. `empty`: the ids that hold no values.
+
+    One number can stand on several listings:
+      - rulings, publications and public notices are numbered apart (2/2022: raisins, and a publication on yarn):
+        a ruling replaces one of its own kind when there is one, never a notice or withdrawal (they set no values),
+      - two rulings can share a number (1/2022: almonds, and coal): the goods in the titles tell which is meant,
+      - a later listing can be a second copy, a corrigendum or an order in revision of the ruling: the latest one is
+        replaced, and when that is a copy of the same day or a letter without values, the ruling before it too.
+        (An addendum with values of its own is replaced alone: 1957/2025 replaces the spark plugs of 1470/2020's
+        addendum, not the ruling's other nine goods.)
+    Two replacements of one date: the later listing. Pure."""
     by_num: dict[str, list[Ruling]] = {}
-    for r in rulings:
-        if r.number:
+    for r in sorted(rulings, key=lambda r: (r.listed_on, r.ruling_id), reverse=True):
+        if r.number and r.kind not in ("public_notice", "classification", "withdrawal"):
             by_num.setdefault(r.number, []).append(r)
-    issued = {r.ruling_id: r.listed_on for r in rulings}
+    new = {r.ruling_id: r for r in rulings}
     out: dict[int, tuple[int, date]] = {}
     for rid, nums in supersedes.items():
+        by = new[rid]
         for n in nums:
-            older = [r for r in by_num.get(n, []) if r.ruling_id != rid and r.listed_on <= issued[rid]]
-            if older:
-                old = max(older, key=lambda r: r.listed_on)
+            older = [r for r in by_num.get(n, []) if r.ruling_id != rid and r.listed_on <= by.listed_on]
+            older = [r for r in older if r.kind == by.kind] or older
+            if any(goods_words(r.title) & goods_words(by.title) for r in older):
+                older = [r for r in older if not goods_words(r.title) or goods_words(r.title) & goods_words(by.title)]
+            for k, old in enumerate(older):          # latest first
+                if k and older[k - 1].ruling_id not in empty and older[k - 1].listed_on != old.listed_on:
+                    break
+                if k and goods_words(old.title) and goods_words(older[k - 1].title) and not (
+                        goods_words(old.title) & goods_words(older[k - 1].title)):
+                    break                            # another ruling with the number
                 cur = out.get(old.ruling_id)
-                if cur is None or issued[rid] < cur[1]:
-                    out[old.ruling_id] = (rid, issued[rid])
+                if cur is None or (by.listed_on, -rid) < (cur[1], -cur[0]):
+                    out[old.ruling_id] = (rid, by.listed_on)
     return out
 
 
@@ -682,8 +713,8 @@ class FbrValuationRulingsJob(IngestionJob):
 
         listing = self._list()
         rulings = parse_list(listing.decode("utf-8", "replace"))  # raises on a non-JSON answer
-        state = {r["ruling_id"]: (r["parse_status"], r["text_source"], r["values_found"]) for r in db.query(
-            "SELECT ruling_id, parse_status, text_source, values_found FROM customs_valuation_rulings")}
+        state = {r["ruling_id"]: r for r in db.query("SELECT ruling_id, parse_status, text_source, values_found, "
+                                                     "supersedes, dated FROM customs_valuation_rulings")}
         ocrd = {r["ruling_id"] for r in db.query("SELECT ruling_id FROM customs_valuation_tokens")}
         out = [FetchedFile("list.json", listing, date.today())]
         self._listed = {r.ruling_id: r.listed_on for r in rulings}
@@ -692,12 +723,14 @@ class FbrValuationRulingsJob(IngestionJob):
         numbers = {r.number for r in rulings if r.number}
         n = 0
         for r in sorted(rulings, key=lambda r: -r.ruling_id):
-            status, src, found = state.get(r.ruling_id, (None, None, None))
+            stored = state.get(r.ruling_id) or {}
+            status, src = stored.get("parse_status"), stored.get("text_source")
             if r.ruling_id in claude:
-                # a transcription replaces the parser's reading; it is re-applied when the data file now
-                # yields a different number of rows than stored (a corrected or re-done transcription)
-                if src != "claude" or found != len(claude_ruling(
-                        r.ruling_id, claude[r.ruling_id], numbers, self._codes, r.number).values):
+                # a transcription replaces the parser's reading; it is re-applied when the data file now yields
+                # another number of rows, date or replaced rulings than stored (a corrected or re-done transcription)
+                p = claude_ruling(r.ruling_id, claude[r.ruling_id], numbers, self._codes, r.number)
+                if src != "claude" or (stored["values_found"], stored["dated"], stored["supersedes"] or []) != (
+                        len(p.values), p.dated, p.supersedes):
                     out.append(FetchedFile(f"claude|{r.ruling_id}", b"", date.today()))
                 continue
             if status in ("parsed", "partial", "missing") or (status == "no_values" and src == "ocr"):
@@ -798,10 +831,12 @@ def upsert_all(rulings: list[Ruling], parsed: list[ParsedRuling]) -> int:
                            value, currency, unit, basis) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     values)
             n += len(values)
-        cur.execute("SELECT ruling_id, number, coalesce(dated, listed_on), supersedes FROM customs_valuation_rulings")
+        cur.execute("SELECT ruling_id, number, kind, title, coalesce(dated, listed_on), supersedes, "
+                    "coalesce(values_found, 0) FROM customs_valuation_rulings")
         stored = cur.fetchall()
-        allr = [Ruling(rid, num, None, "", "", None, iss, "") for rid, num, iss, _ in stored]
-        links = link_supersessions(allr, {rid: sup for rid, _, _, sup in stored if sup})
+        allr = [Ruling(rid, num, None, kind, title, None, iss, "") for rid, num, kind, title, iss, _, _ in stored]
+        links = link_supersessions(allr, {rid: sup for rid, _, _, _, _, sup, _ in stored if sup},
+                                   {row[0] for row in stored if not row[-1]})
         cur.execute("UPDATE customs_valuation_rulings SET superseded_by = NULL, superseded_on = NULL "
                     "WHERE superseded_by IS NOT NULL AND NOT (ruling_id = ANY(%s))", (list(links),))
         cur.executemany(

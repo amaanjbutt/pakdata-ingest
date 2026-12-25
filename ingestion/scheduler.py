@@ -557,6 +557,12 @@ def build_scheduler() -> BlockingScheduler:
                   id="bulk_files", name="bulk_files")
     log.info("scheduled %-22s cron=daily 03:20", "bulk_files")
 
+    # paid plans: held moves to a cheaper plan, failed cards past their grace, plans whose paid time ended,
+    # and renewals no webhook told us about (app/billing/service.py)
+    sched.add_job(billing_sweep_job, trigger=CronTrigger(minute="*/5", timezone=settings.timezone),
+                  id="billing_sweep", name="billing_sweep")
+    log.info("scheduled %-22s cron=every 5 min", "billing_sweep")
+
     # encrypted off-site copy of the night's verified dump (backup runs 20:00 UTC = 01:00 PKT)
     sched.add_job(offsite_backup_job, trigger=CronTrigger(hour=2, minute=45, timezone=settings.timezone),
                   id="offsite_backup", name="offsite_backup")
@@ -641,6 +647,17 @@ def bulk_files_job() -> None:
     except Exception as exc:  # noqa: BLE001 — must not kill the scheduler
         log.exception("bulk_files failed")
         alerting.alert("bulk_files failed", str(exc)[:500])
+
+
+def billing_sweep_job() -> None:
+    from app.billing import service
+    try:
+        out = service.sweep()
+        if any(out.values()):
+            log.info("billing sweep: %s", out)
+    except Exception as exc:  # noqa: BLE001 — must not kill the scheduler
+        log.exception("billing sweep failed")
+        alerting.alert("billing sweep failed", str(exc)[:500])
 
 
 def search_entities_refresh() -> None:

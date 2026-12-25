@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from app.config import settings
-from app.security import get_redis
+from app.security import get_redis, visitor_ip
 
 STREAM = "reqlog"
 STREAM_MAXLEN = 1_000_000          # ~1-2 days of traffic if the flusher stops; trimmed approximately
@@ -95,13 +95,6 @@ def _subject(request) -> str:
     return " ".join(parts)[:160]
 
 
-def _client_ip(request) -> str | None:
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else None
-
-
 def build(request, response, ms: float, ctx: dict | None) -> dict[str, str] | None:
     """The stream entry for one request, or None for paths we don't log."""
     path = request.url.path
@@ -122,7 +115,7 @@ def build(request, response, ms: float, ctx: dict | None) -> dict[str, str] | No
         "ms": f"{ms:.1f}",
         "bytes": response.headers.get("content-length", "") or "",
         "ua": ua_class(request.headers.get("user-agent"), from_site=bool(page)),
-        "ip_hash": ip_hash(_client_ip(request)),
+        "ip_hash": ip_hash(visitor_ip(request)),
         "country": (request.headers.get("cf-ipcountry") or "")[:2],
         "cache": (ctx or {}).get("cache", ""),
         "page": page,

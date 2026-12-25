@@ -29,6 +29,18 @@ def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
 
 
+def plant_path(name: str) -> str:
+    return f"/energy/plants/{_slug(name)}"
+
+
+def site_path(name: str) -> str:
+    return f"/water/{_slug(name)}"
+
+
+def market_path(slug: str) -> str:
+    return f"/mandi/market/{slug}"
+
+
 def amc_slug(name: str) -> str:
     """/amcs/{slug} — the same rule as amcSlug in frontend/src/lib/pakdata/slugs.ts."""
     s = re.sub(r"\b(limited|ltd|pvt|private)\b\.?", " ", name.lower().replace("&", " and "))
@@ -121,16 +133,15 @@ def _rows_plants(cur) -> list[tuple]:
                                        'energy.power.merit_order.specific_cost')""")
     present = {r[0] for r in cur.fetchall()}
     # closed stations, K-Electric's own plants and captive producers have yearly figures only
-    cur.execute("""SELECT dims->>'plant', max(series_id) FROM observations
-                   WHERE series_id IN ('energy.generation.plant_annual', 'energy.capacity.plant_annual') GROUP BY 1""")
-    yearly = dict(cur.fetchall())
+    cur.execute("""SELECT DISTINCT dims->>'plant' FROM observations
+                   WHERE series_id IN ('energy.generation.plant_annual', 'energy.capacity.plant_annual')""")
+    yearly = {r[0] for r in cur.fetchall()}
     out = []
     for p in PLANTS:
         if p.name not in present and p.name not in yearly:
             continue
-        series = "energy.generation.plant" if p.name in present else yearly[p.name]
         out.append(("plant", p.name, p.name, "Power plant" + (f" · {p.fuel}" if p.fuel != "Not stated" else ""),
-                    f"/series/{series}", 3.0 if p.name in present else 2.0,
+                    plant_path(p.name), 3.0 if p.name in present else 2.0,
                     _hay(p.name, p.fuel, *p.aliases, "power plant electricity generation")))
     return out
 
@@ -168,17 +179,15 @@ def _rows_discos(cur) -> list[tuple]:
 def _rows_river_sites(cur) -> list[tuple]:
     from ingestion.water_pk import SITES
 
-    cur.execute("""SELECT DISTINCT dims->>'site', series_id FROM observations
+    cur.execute("""SELECT DISTINCT dims->>'site' FROM observations
                    WHERE series_id IN ('water.ffd.river_flow', 'water.wapda.river_flow')""")
-    series: dict[str, str] = {}
-    for site, sid in sorted(cur.fetchall(), key=lambda r: r[1] != "water.ffd.river_flow"):
-        series.setdefault(site, sid)  # the daily bulletin where it covers the site, else WAPDA's table
+    present = {r[0] for r in cur.fetchall()}
     out = []
     for s in SITES:
-        if s.name not in series:
+        if s.name not in present:
             continue
         out.append(("river_site", s.name, f"{s.name}: {s.river} river flow", f"{s.kind.capitalize()} · {s.province}",
-                    f"/series/{series[s.name]}", 3.0,
+                    site_path(s.name), 3.0,
                     _hay(s.name, s.river, s.kind, *s.aliases, "river flow inflow outflow cusecs dam barrage water")))
     return out
 
@@ -199,10 +208,9 @@ def _rows_mandi(cur) -> list[tuple]:
     cur.execute("SELECT slug, coalesce(display_name, name), name, province, coalesce(region, province), is_major "
                 "FROM agri_markets")
     for slug, name, raw, prov, region, major in cur.fetchall():
-        url = f"/mandi?market={slug}" + ("&province=sindh" if prov == "Sindh" else "")
         # Punjab's daily report also covers Karachi, Hyderabad, Quetta and Gwadar
         title = f"{name} mandi" if region == prov else f"{name} mandi (Punjab's report)"
-        out.append(("mandi_market", slug, title, f"Wholesale market · {region}", url,
+        out.append(("mandi_market", slug, title, f"Wholesale market · {region}", market_path(slug),
                     1.5 if region != prov else 3.5 if major else 2.5, _hay(name, raw, region, "mandi market wholesale")))
     return out
 

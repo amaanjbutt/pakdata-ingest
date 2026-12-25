@@ -297,10 +297,12 @@ def humanize_ccs(leaf: str | None) -> tuple[str, str] | None:
     q = CCS_QUESTIONS.get(qn)
     if not q:
         return None
+    # SBP serves the city shares as shares of 1 and the national ones in per cent (easydata_units.PERCENT_DATASETS)
     subject = where if where else "Pakistan"
-    name = f"{subject} · consumer confidence: {q} (share of {pol} responses, %)"
-    desc = (f"SBP-IBA Consumer Confidence Survey, question Q{qn} (“{q}”): the share of "
-            f"respondents{' in ' + where if where else ''} giving a {pol} answer, in percent, monthly. "
+    name = f"{subject} · consumer confidence: {q} (share of {pol} responses{'' if where else ', %'})"
+    desc = (f"SBP-IBA Consumer Confidence Survey, question Q{qn} (“{q}”): the share of respondents"
+            + (f" in {where} giving a {pol} answer, monthly. The API and downloads give it as a share of 1: "
+               "0.062 is 6.2%. " if where else f" giving a {pol} answer, in percent, monthly. ") +
             "SBP classes answers as positive (favourable) or negative (unfavourable); for price, "
             "interest-rate and unemployment questions an unfavourable answer means expecting a rise. "
             "Net balance = positive share minus negative share.")
