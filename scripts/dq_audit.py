@@ -271,7 +271,9 @@ COPY_INPUTS_LIKE = ["banking.%karachi_interbank_%", "banking.cut_off_yield%"]
 def _candidates(limit: int, include_all: bool) -> list[dict]:
     """EasyData series to reconcile: inputs of tier-1 copies not yet checked, series whose
     names collide, then series with unverified findings (by finding count), then — with --all — every other active
-    EasyData series, oldest check first."""
+    EasyData series: those whose last check failed (`error`, cleared by the next good one), then oldest check first.
+    A failure stamps `checked_at` too, so without that the 2,600 series asked for while SBP's API was down (24-27 Dec
+    2026) would have waited a month for their next turn."""
     from app import db
     inputs = db.query(
         """SELECT s.id FROM series s LEFT JOIN dq_series_checks c ON c.series_id = s.id AND c.method = 'easydata'
@@ -296,7 +298,7 @@ def _candidates(limit: int, include_all: bool) -> list[dict]:
             """SELECT s.id FROM series s LEFT JOIN dq_series_checks c
                  ON c.series_id = s.id AND c.method = 'easydata'
                WHERE s.is_active AND s.easydata_dataset_code IS NOT NULL
-               ORDER BY c.checked_at NULLS FIRST,
+               ORDER BY (c.error IS NOT NULL) DESC, c.checked_at NULLS FIRST,
                         array_position(ARRAY['forex','monetary','prices','fixed-income','debt','social',
                                              'public-finance','real','alternate','external'], s.module)""")
         out += [r["id"] for r in rest if r["id"] not in seen]
