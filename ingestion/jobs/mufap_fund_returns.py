@@ -17,6 +17,7 @@ from bs4 import BeautifulSoup
 from app import db
 from ingestion import alerting, storage
 from ingestion.framework import IngestionJob
+from ingestion.jobs.mufap_fund_navs import log_predating, predates_fund
 
 RETURNS_URL = "https://www.mufap.com.pk/Industry/IndustryStatDaily?tab=1"
 _FUNDID_RE = re.compile(r"FundID=(\d+)")
@@ -112,15 +113,18 @@ class MufapFundReturnsJob(IngestionJob):
         # NAV snapshot registers funds). Skip returns for funds we don't yet know,
         # rather than let one FK violation abort the whole batch.
         known = {
-            row["fund_id"]
-            for row in db.query("SELECT fund_id FROM funds")
+            row["fund_id"]: row["inception_date"]
+            for row in db.query("SELECT fund_id, inception_date FROM funds")
         }
+        dated = [r for r in rows if r.obs_date is not None and r.fund_id in known]
+        early = [r for r in dated if predates_fund(r.obs_date, known[r.fund_id])]
+        log_predating(self.name, [(r.fund_id, r.obs_date) for r in early])
         params = [
             (r.fund_id, r.obs_date, r.rating, r.benchmark,
              r.returns["ytd"], r.returns["mtd"], r.returns["d1"], r.returns["d15"],
              r.returns["d30"], r.returns["d90"], r.returns["d180"], r.returns["d270"],
              r.returns["d365"])
-            for r in rows if r.obs_date is not None and r.fund_id in known
+            for r in dated if r not in early
         ]
         # Batched: written over the GHA->VPS SSH tunnel, where per-row RTT dominated.
         with db.connection() as conn:

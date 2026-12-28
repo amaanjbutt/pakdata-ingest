@@ -105,11 +105,12 @@ jobs:
           exit $fail
       # Keep what this run downloaded for the private raw-file archive: encrypted to the archive's
       # public key (this repo's artifacts are public), collected weekly by the VPS (ops/archive).
+      # Nothing due = no checkout above, so no script to run either.
       - name: keep the downloaded files (encrypted artifact for the raw-file archive)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.due.outputs.jobs != '' }}
         run: bash scripts/pack_raw_artifact.sh /tmp/raw /tmp/raw-artifact
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.due.outputs.jobs != '' }}
         with:
           name: raw-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
           path: /tmp/raw-artifact/

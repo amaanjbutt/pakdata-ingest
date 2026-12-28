@@ -23,6 +23,7 @@ has already downloaded for the fund (no extra request).
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -81,6 +82,25 @@ def _date(text: str) -> date | None:
         except ValueError:
             continue
     return None
+
+
+# A fund's first days can carry a date just before its inception; two months before it is a typing error.
+_PREDATES_DAYS = 60
+
+
+def predates_fund(obs_date: date, inception_date: date | None) -> bool:
+    """Whether MUFAP dates a daily figure before the fund existed. In December 2026 three Alfalah
+    pension funds that began on 14 Dec 2026 were printed with "Dec 21, 2025": the figure stood a year
+    early on the site and the data-quality check emailed twice a day. Nobody prints the right day (the
+    manager's own price list doesn't have these funds), so such a row is left out until MUFAP corrects it. Pure."""
+    return inception_date is not None and obs_date < inception_date - timedelta(days=_PREDATES_DAYS)
+
+
+def log_predating(job: str, rows: list[tuple[int, date]]) -> None:
+    if rows:
+        logging.getLogger("pakdata.ingest").warning(
+            "%s: left out %d row(s) MUFAP dates before the fund existed: %s", job, len(rows),
+            ", ".join(f"fund {fid} {d}" for fid, d in rows[:10]))
 
 
 def parse_nav_html(html: str) -> list[FundRow]:
@@ -282,9 +302,11 @@ class MufapFundNavsJob(IngestionJob):
         # Actions, where per-row latency pushed runs toward the 300s job timeout.
         fund_params = [(r.fund_id, r.name, r.amc, r.sector, r.category,
                         r.inception_date, r.trustee) for r in rows]
+        priced = [r for r in rows if r.obs_date is not None and r.nav is not None and r.nav > 0]
+        early = [r for r in priced if predates_fund(r.obs_date, r.inception_date)]
+        log_predating(self.name, [(r.fund_id, r.obs_date) for r in early])
         nav_params = [(r.fund_id, r.obs_date, r.nav, r.offer, r.repurchase,
-                       r.front_end, r.back_end) for r in rows
-                      if r.obs_date is not None and r.nav is not None and r.nav > 0]
+                       r.front_end, r.back_end) for r in priced if r not in early]
         with db.connection() as conn:
             with conn.cursor() as cur:
                 cur.executemany(

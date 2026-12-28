@@ -21,6 +21,7 @@ from bs4 import BeautifulSoup
 from app import db
 from ingestion import alerting, storage
 from ingestion.framework import IngestionJob
+from ingestion.jobs.mufap_fund_navs import log_predating, predates_fund
 
 # The payouts report is date-ranged: with datefrom/datetill it returns every
 # payout event in the window (not just the latest per fund). We fetch a rolling
@@ -172,16 +173,16 @@ class MufapFundStatsJob(IngestionJob):
             alerting.alert_unless_403(f"{self.name}: job failed", str(exc))
             raise
 
-    def _known_fund_ids(self, cur, ids: list[int]) -> set[int]:
-        """Only rows for funds we already track (FK safety)."""
-        cur.execute("SELECT fund_id FROM funds WHERE fund_id = ANY(%s)", (ids,))
-        return {r[0] for r in cur.fetchall()}
+    def _known_funds(self, cur, ids: list[int]) -> dict[int, date | None]:
+        """The funds we already track (FK safety), each with its inception date."""
+        cur.execute("SELECT fund_id, inception_date FROM funds WHERE fund_id = ANY(%s)", (ids,))
+        return {r[0]: r[1] for r in cur.fetchall()}
 
     def _upsert_payouts(self, rows: list[PayoutRow]) -> int:
         n = 0
         with db.connection() as conn:
             with conn.cursor() as cur:
-                known = self._known_fund_ids(cur, [r.fund_id for r in rows])
+                known = self._known_funds(cur, [r.fund_id for r in rows])
                 params = [(r.fund_id, r.payout_date, r.per_unit, r.ex_nav)
                           for r in rows if r.payout_date is not None and r.fund_id in known]
                 # One pipelined batch, not a round trip per row: this job writes over an
@@ -202,10 +203,14 @@ class MufapFundStatsJob(IngestionJob):
         n = 0
         with db.connection() as conn:
             with conn.cursor() as cur:
-                known = self._known_fund_ids(cur, [r.fund_id for r in rows])
+                known = self._known_funds(cur, [r.fund_id for r in rows])
                 params: list[tuple] = []
+                early: list[tuple[int, date]] = []
                 for r in rows:
                     if r.obs_date is None or r.fund_id not in known:
+                        continue
+                    if predates_fund(r.obs_date, known[r.fund_id]):
+                        early.append((r.fund_id, r.obs_date))
                         continue
                     # A brand-new fund with tiny assets has an astronomical
                     # annualized TER (fixed costs / near-zero NAV) — real but
@@ -217,6 +222,7 @@ class MufapFundStatsJob(IngestionJob):
                     if not any((ter_mtd, ter_ytd, r.mf, r.sm)):
                         continue
                     params.append((r.fund_id, r.obs_date, ter_mtd, ter_ytd, r.mf, r.sm))
+                log_predating(self.name, early)
                 cur.executemany(
                     """
                     INSERT INTO fund_expenses (fund_id, obs_date, ter_mtd, ter_ytd, mf, sm, revised_at)
