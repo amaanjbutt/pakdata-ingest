@@ -197,21 +197,22 @@ def _help() -> str:
 
 
 def send_api_key_email(to: str, api_key: str, *, plan: str = "Free", confirm_url: str = "") -> Future:
-    """Deliver a newly issued API key with one call to try, and ask to confirm the address."""
+    """Deliver a newly issued API key with one call to try. A new account's key waits for `confirm_url`."""
     site = settings.public_base_url
-    confirm = (f'<p style="{_P}">Please also {_link("confirm that this is your email address", confirm_url)}, so we can '
-               f'help you back in if you ever lose your password.</p>' if confirm_url else "")
+    confirm = (f'<p style="{_P}">First confirm that this is your email address. Your key and downloads start working '
+               f'then.</p>{_button("Confirm my email", confirm_url)}' if confirm_url else "")
     body = (
+        f'{confirm}'
         f'<p style="{_P}">Your {_html.escape(plan)} account is ready. This is your API key:</p>{_code(api_key)}'
         f'<p style="{_P}">Keep it secret, like a password. To check that it works, ask for the latest dollar rate:</p>'
         f'{_code(f"""curl "{brand.API}/v1/series/fx.rate.avg.usd/latest" -H "X-API-Key: {api_key}" """.strip())}'
         f'{_button("Read the quick start", f"{site}/docs/getting-started")}'
-        f'{confirm}'
         f'<p style="{_SMALL}">You can make more keys, replace this one and see your usage in {_link("your dashboard", f"{site}/dashboard")}.</p>'
         f'{_help()}'
     )
     return _later(to, f"Your {brand.NAME} API key",
-                  _shell("Your API key", body, "Your account is ready. One line to try the key is inside."))
+                  _shell("Your API key", body, "Confirm your email and your key starts working." if confirm_url else
+                         "Your account is ready. One line to try the key is inside."))
 
 
 def admin_recipients() -> list[str]:

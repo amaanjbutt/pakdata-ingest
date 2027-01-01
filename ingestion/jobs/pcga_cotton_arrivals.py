@@ -51,7 +51,13 @@ the report's cut-off day:
     agriculture.cotton.unginned_stock       arrivals not yet ginned (bales)
     agriculture.cotton.fortnightly_arrivals bales that arrived since the previous report
     agriculture.cotton.factories_working    ginning factories working in the fortnight
-pcga.org answers the VPS: a daily run reads the newest reports; `--backfill` reads the whole archive.
+pcga.org answers the VPS: a daily run reads the newest reports and every one published since the newest
+figure stored; `--backfill` reads the whole archive.
+
+The site (WordPress) sends its complete pages with the status 500 for hours at a time (25 and 29 December
+2026): the archive page is used whenever it is whole and links the reports, whatever its status. PCGA can
+also fall silent: after the report of 3 November 2026 its next uploads were empty files that no page links.
+A run that finds nothing new for OVERDUE_DAYS in the season says so (`partial`, in the daily health email).
 """
 from __future__ import annotations
 
@@ -60,9 +66,10 @@ import logging
 import os
 import re
 import time
-from datetime import date
+from datetime import date, timedelta
 
-from ingestion import geo_pk
+from app import db
+from ingestion import geo_pk, http_client
 from ingestion.framework import FetchedFile, IngestionJob, Record
 
 log = logging.getLogger("pakdata.ingest")
@@ -71,6 +78,7 @@ LIST_URL = "https://www.pcga.org/arrival-reports/"
 SOURCE_URL = LIST_URL
 LATEST_N = 3  # a daily run re-reads the newest few reports (PCGA re-uploads corrected ones)
 BACKFILL_PAUSE_S = 1.0
+OVERDUE_DAYS = 45  # PCGA uploads in batches: September's reports came on 13 October 2026
 
 # column order of the eight leading numbers, then the two trailing ones
 CORE = ("arrivals", "pressed", "sold_tcp", "sold_exporters", "sold_textile_mills", "sold",
@@ -519,16 +527,61 @@ def report_links(page: str) -> list[str]:
     return sorted(seen, key=lambda u: (seen[u], u))
 
 
+def links_to_read(links: list[str], stored: date | None) -> list[str]:
+    """A daily run's reports: the newest LATEST_N, and every one published after the newest figures we
+    hold, so reports that arrive together after a silence are all read. Pure."""
+    def since(url: str) -> bool:
+        y, mo = re.search(r"/uploads/(\d{4})/(\d{2})/", url).groups()
+        return stored is not None and published(url, (y, mo)) > stored
+
+    newest = links[-LATEST_N:]
+    return [u for u in links if u in newest or since(u)]
+
+
+def overdue(stored: date | None, today: date) -> bool:
+    """No new figures for longer than PCGA's batches explain, while the factories work (September to
+    March; the first report of a season is as on 15 July). Pure."""
+    return stored is not None and today.month in (9, 10, 11, 12, 1, 2, 3) and today - stored > timedelta(OVERDUE_DAYS)
+
+
 class PcgaCottonArrivalsJob(IngestionJob):
     name = "pcga_cotton_arrivals"
     source = "PCGA"
 
+    def archive_page(self) -> str:
+        """The page that links the reports. A 5xx that carries the whole page is the page."""
+        try:
+            return self.http_get(LIST_URL).decode("utf-8", "replace")
+        except Exception as exc:  # noqa: BLE001
+            body = getattr(getattr(exc, "response", None), "content", None) or b""
+            page = body.decode("utf-8", "replace")
+            if not http_client.is_transient(exc) or "</html>" not in page.lower() or not report_links(page):
+                raise
+            log.info("%s: the archive page came whole with an error status (%s)", self.name, exc)
+            return page
+
+    def newest_stored(self) -> date | None:
+        row = db.query_one("SELECT max(obs_date) AS d FROM observations WHERE series_id = %s", (CATALOG[0]["id"],))
+        return row["d"] if row else None
+
+    def run(self, backfill: bool = False) -> dict:
+        result = super().run(backfill)
+        stored = self.newest_stored()
+        if result["status"] == "success" and overdue(stored, date.today()):
+            result["status"] = "partial"
+            db.execute(
+                "UPDATE ingestion_runs SET status = 'partial', error = %s WHERE id = "
+                "(SELECT max(id) FROM ingestion_runs WHERE job_name = %s)",
+                (f"PCGA has published nothing new: the newest report is as on {stored:%d %b %Y}", self.name),
+            )
+        return result
+
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
-        links = report_links(self.http_get(LIST_URL).decode("utf-8", "replace"))
+        links = report_links(self.archive_page())
         if not links:
             raise ValueError("no arrival reports linked on the PCGA archive page")
         if not backfill:
-            links = links[-LATEST_N:]
+            links = links_to_read(links, self.newest_stored())
         out: list[FetchedFile] = []
         errors: list[Exception] = []
         for i, url in enumerate(links):
@@ -541,6 +594,8 @@ class PcgaCottonArrivalsJob(IngestionJob):
                 continue
             if content[:4] == b"%PDF":
                 out.append(FetchedFile(filename=url.rsplit("/", 1)[-1], content=content, when=date.today()))
+            else:
+                log.warning("%s: %s is not a PDF (%d bytes)", self.name, url, len(content))
         if errors and not out:
             raise errors[0]
         return out

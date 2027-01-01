@@ -12,13 +12,15 @@ from __future__ import annotations
 import hashlib
 import secrets
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from typing import Iterator
 
 import redis
 from fastapi import Header, HTTPException, Query, Request
 
-from app import db
+from app import brand, db
 from app.config import settings
 
 _redis: redis.Redis | None = None
@@ -29,6 +31,23 @@ def get_redis() -> redis.Redis:
     if _redis is None:
         _redis = redis.from_url(settings.redis_url, decode_responses=True)
     return _redis
+
+
+@contextmanager
+def one_at_a_time(what: str, user_id: str, wait: float = 0) -> Iterator[None]:
+    """An account does `what` one request at a time: for whatever looks first and acts after (a limit, a charge),
+    where a second request at the same moment would see the same thing. The second waits up to `wait` seconds,
+    then is refused."""
+    lock = get_redis().lock(f"busy:{what}:{user_id}", timeout=120, blocking_timeout=wait)
+    if not lock.acquire():
+        raise HTTPException(status_code=409, detail="we're still working on your last request; try again in a moment")
+    try:
+        yield
+    finally:
+        try:
+            lock.release()
+        except redis.exceptions.LockError:  # it ran out meanwhile
+            pass
 
 
 # ---- key handling -----------------------------------------------------------
@@ -200,6 +219,8 @@ class Caller:
     limits: PlanLimits
     auth: str = "key"
     tier: str = ""     # the tier whose values apply (the plan, or its grandfathered copy)
+    shared: tuple[str, ...] = ()   # today's counters this call shares with other accounts (app/linked.py)
+    confirmed: bool = True         # they showed that the email address is theirs
 
     def __post_init__(self) -> None:
         if not self.tier:
@@ -224,7 +245,7 @@ def _subscription_ok(status: str | None, period_end: datetime | date | None) -> 
 
 
 _USER_COLS = ("u.plan, u.subscription_status, u.period_end, u.limits_version, u.legacy_free_until, "
-              "u.legacy_tier")
+              "u.legacy_tier, u.email_verified_at")
 
 
 # ---- auth dependency --------------------------------------------------------
@@ -279,15 +300,31 @@ def authenticate(
 
     uid = str(row["user_id"])
     tier, limits = effective_limits(plan, row, uid)
-    caller = Caller(user_id=uid, plan=plan, limits=limits, tier=tier)
+    caller = Caller(user_id=uid, plan=plan, limits=limits, tier=tier, confirmed=bool(row.get("email_verified_at")))
     request.state.caller = caller
     ent.require(tier, "api_access", user_id=uid, route=_route(request))
+    require_confirmed(caller, _route(request))
     _enforce_rate_limit(request, caller)
     # A monthly allowance (grandfathered free keys): a rate-limit rejection (429) above never
     # reaches here, so a throttled request costs no credit.
     _consume_credit(caller)
     _touch_key_last_used(key)
     return caller
+
+
+def require_confirmed(caller: Caller, route: str | None = None) -> None:
+    """A new account's keys and downloads wait until its email address is confirmed (the `unconfirmed_use`
+    switch: on for paid plans and for the accounts that were there before). Google confirms it by itself."""
+    from app import entitlements as ent
+
+    if caller.confirmed:
+        return
+    d = ent.check(caller.tier, "unconfirmed_use", user_id=caller.user_id, route=route)
+    if not d.allowed:
+        d.code = "email_unconfirmed"
+        d.message = (f"Confirm your email address first: open the link we sent you, or ask for a new one at "
+                     f"{brand.SITE_HOST}/dashboard.")
+        d.raise_if_refused()
 
 
 def _consume_credit(caller: Caller) -> None:
@@ -346,7 +383,8 @@ def session_caller(request: Request, token: str | None) -> Caller:
     tier, limits = effective_limits(plan, row, str(user_id))
     request.state.user_id = str(user_id)
     request.state.auth = "session"
-    caller = Caller(user_id=str(user_id), plan=plan, limits=limits, auth="session", tier=tier)
+    caller = Caller(user_id=str(user_id), plan=plan, limits=limits, auth="session", tier=tier,
+                    confirmed=bool(row.get("email_verified_at")))
     request.state.caller = caller
     return caller
 
@@ -419,8 +457,10 @@ def visitor_ip(request: Request) -> str:
 # ---- rate limiting ----------------------------------------------------------
 
 def _enforce_rate_limit(request: Request, caller: Caller) -> None:
-    """API calls a minute (a sliding 60-second window) and a day (00:00 UTC), from the table."""
+    """API calls a minute (a sliding 60-second window) and a day (00:00 UTC), from the table; then the day
+    of every account on the same address or browser (app/linked.py)."""
     from app import entitlements as ent
+    from app import linked
 
     r = get_redis()
     now = time.time()
@@ -461,6 +501,9 @@ def _enforce_rate_limit(request: Request, caller: Caller) -> None:
     ent.require(caller.tier, "api_calls_per_minute", used=minute_count - 1, user_id=caller.user_id,
                 route=route, retry_after=retry)
     ent.require(caller.tier, "api_calls_daily", used=day_count - 1, user_id=caller.user_id, route=route)
+    caller.shared, left_together = linked.take(caller, "api_calls_shared_daily", visitor_ip(request), route)
+    if left_together is not None and remaining_day is not None:
+        request.state.ratelimit_day_remaining = min(remaining_day, left_together)
 
 
 def add_request_weight(caller: Caller, extra: int) -> None:
@@ -470,13 +513,32 @@ def add_request_weight(caller: Caller, extra: int) -> None:
     try:
         r = get_redis()
         now = time.time()
+        day = int(r.incrby(f"rl:day:{caller.user_id}:{_utc_day()}", extra))
         pipe = r.pipeline()
-        pipe.incrby(f"rl:day:{caller.user_id}:{_utc_day()}", extra)
+        # The accounts it shares a day with lose at most what was left of its own day.
+        cap = caller.limits.per_day
+        own = extra if cap is None else min(cap, day) - min(cap, day - extra)
+        for k in caller.shared:
+            pipe.incrby(k, own)
         pipe.zadd(f"rl:min:{caller.user_id}",
                   {f"{now}-{secrets.token_hex(6)}-w{i}": now for i in range(min(extra, 5000))})
         pipe.execute()
     except Exception:  # noqa: BLE001 — never fail an answer that was already served
         pass
+
+
+@contextmanager
+def _count_new_account(address: str) -> Iterator[int]:
+    """Today's new accounts from this address, this one included; taken back when it is refused."""
+    r = get_redis()
+    key = f"signup:new:{address}:{_utc_day()}"
+    n = int(r.incr(key))
+    r.expire(key, 172800)
+    try:
+        yield n
+    except HTTPException:
+        r.decr(key)
+        raise
 
 
 def _utc_day() -> str:
@@ -499,10 +561,12 @@ def downloads_used_today(user_id: str) -> int:
     return int(get_redis().get(f"dl:day:{user_id}:{_utc_day()}") or 0)
 
 
-def take_download(caller: Caller, rows: int | None = None) -> dict:
-    """Count one site download against the caller's day (downloads_daily) and check its size
-    (download_rows). Returns {used, limit, remaining} (limit/remaining None = unlimited)."""
+def take_download(caller: Caller, ip: str, rows: int | None = None) -> dict:
+    """Count one site download against the caller's day (downloads_daily) and the day they share with other
+    accounts (downloads_shared_daily), and check its size (download_rows). Returns {used, limit, remaining}
+    (limit/remaining None = unlimited)."""
     from app import entitlements as ent
+    from app import linked
 
     if rows is not None:
         ent.require(caller.tier, "download_rows", requested=rows, user_id=caller.user_id)
@@ -514,6 +578,11 @@ def take_download(caller: Caller, rows: int | None = None) -> dict:
     if not d.allowed:
         r.decr(key)
         d.raise_if_refused()
+    try:
+        linked.take(caller, "downloads_shared_daily", ip)
+    except HTTPException:
+        r.decr(key)
+        raise
     ent.note_usage(caller.user_id, "downloads_daily", used)
     cap = caller.limits.downloads_per_day
     return {"used": used, "limit": cap, "remaining": None if cap is None else max(cap - used, 0)}
