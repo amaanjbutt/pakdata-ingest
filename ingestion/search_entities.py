@@ -221,9 +221,9 @@ def _rows_mandi(cur) -> list[tuple]:
 
 
 def _rows_funds(cur) -> list[tuple]:
-    cur.execute("""SELECT f.fund_id, f.name, f.amc, f.category FROM funds f
-                   WHERE EXISTS (SELECT 1 FROM fund_navs n WHERE n.fund_id = f.fund_id
-                                 AND n.obs_date > current_date - 60)""")
+    from app.services.series_repo import LIVE_FUND
+
+    cur.execute(f"SELECT f.fund_id, f.name, f.amc, f.category FROM funds f WHERE {LIVE_FUND}")
     out, amcs = [], {}
     for fid, name, amc, cat in cur.fetchall():
         out.append(("fund", str(fid), name, f"Mutual fund · {amc or ''}{' · ' + cat if cat else ''}",

@@ -5,6 +5,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 _CONFIG_PATH = os.path.join(os.path.dirname(__file__), "easydata_series.json")
 
@@ -50,7 +51,13 @@ class EasyDataSeries:
 
 def load_series(include_merged: bool = False) -> list[EasyDataSeries]:
     """Configured series, without the merged older-vintage members unless `include_merged`."""
-    with open(_CONFIG_PATH, encoding="utf-8") as f:
+    return list(_load(_CONFIG_PATH, include_merged))
+
+
+@lru_cache(maxsize=2)
+def _load(path: str, include_merged: bool) -> tuple[EasyDataSeries, ...]:
+    """Read once per process: the sync maps every payload through this, and the file is 15 MB."""
+    with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
     out: list[EasyDataSeries] = []
     for s in cfg["series"]:
@@ -76,7 +83,7 @@ def load_series(include_merged: bool = False) -> list[EasyDataSeries]:
                 merged_into=s.get("merged_into"),
             )
         )
-    return out
+    return tuple(out)
 
 
 def merged_members() -> dict[str, list[EasyDataSeries]]:

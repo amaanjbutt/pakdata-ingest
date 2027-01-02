@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import html
 import io
-import logging
 import re
 import zipfile
 from dataclasses import dataclass
@@ -36,8 +35,6 @@ from urllib.parse import quote, urljoin
 
 from ingestion import nepra_per as P
 from ingestion.framework import FetchedFile, IngestionJob, Record
-
-log = logging.getLogger("pakdata.ingest")
 
 INDEX = "https://nepra.org.pk/publications/Performance%20Reports.php"
 SOURCE_URL = INDEX
@@ -209,10 +206,9 @@ class NepraDiscoPerformanceJob(IngestionJob):
                 missing.append(r.key)
                 continue
             got.append((f"nepra_per_{r.key}.pdf", body))
-        if not got:
-            raise RuntimeError(f"none of NEPRA's {len(reports)} distribution reports could be downloaded")
-        if missing:
-            log.warning("%s: reports unreachable at NEPRA and the archive: %s", self.name, ", ".join(missing))
+        if missing:   # without a report its figures would fall back to an older report's print
+            raise RuntimeError(f"{len(missing)} of NEPRA's {len(reports)} distribution reports could not be downloaded "
+                               f"from NEPRA or the archive, nothing loaded: {', '.join(missing)}")
         return [FetchedFile(filename=BUNDLE, content=bundle(got), when=date.today())]
 
     def parse(self, f: FetchedFile) -> list[Record]:

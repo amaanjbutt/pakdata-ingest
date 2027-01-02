@@ -239,7 +239,7 @@ def parse_glance(text: str, filename: str) -> list[Record]:
         add("literacy_rate", D98, _f(lit.group(3)), {**total, "sex": "female"})
     p81 = re.search(r"Population - 1981\s+([\d,]+)", text)
     add("population", D81, _f(p81.group(1)) if p81 else None, {**total, "sex": "all"})
-    g = re.search(r"Growth Rate \(1981\s*-\s*98\)\s+([\d.]+)", text)
+    g = re.search(r"Growth Rate \(1981\s*-\s*98\)\s+(-?[\d.]+)", text)
     add("growth_rate", D98, _f(g.group(1)) if g else None, total)
     hu = re.search(r"Total Housing Units\s+([\d,]+)", text)
     add("housing_units", D98, _f(hu.group(1)) if hu else None)

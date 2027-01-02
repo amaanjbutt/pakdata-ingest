@@ -19,6 +19,7 @@ import os
 import socket
 import uuid
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 import redis
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -184,11 +185,11 @@ def _stale_alert_key(job_name: str) -> str:
     return f"pakdata:stalealert:{job_name}"
 
 
-def _alert_stale(job_name: str, title: str, msg: str) -> None:
-    """Alert on a stale job at most once per STALE_ALERT_TTL. Fails OPEN: if Redis
+def _alert_stale(job_name: str, title: str, msg: str, ttl: int = STALE_ALERT_TTL) -> None:
+    """Alert on a stale job at most once per `ttl`. Fails OPEN: if Redis
     is unreachable we alert anyway (a missed alert is worse than a duplicate)."""
     try:
-        first = get_redis().set(_stale_alert_key(job_name), "1", nx=True, ex=STALE_ALERT_TTL)
+        first = get_redis().set(_stale_alert_key(job_name), "1", nx=True, ex=ttl)
     except Exception as exc:
         log.warning("stale-alert throttle unavailable (%s); alerting anyway", exc)
         first = True
@@ -463,6 +464,24 @@ def key_expiry_check() -> list[str]:
     return warned
 
 
+EDITIONS_ALERT_TTL = 30 * 24 * 3600
+
+
+def editions_check() -> list[str]:
+    """Daily: the coming (from 15 June) or current fiscal year's FBR documents nobody has added yet
+    (ingestion/editions.py). One email for all of them, again every 30 days until they are in."""
+    from ingestion import editions
+    tariff_fy = db.query("SELECT max(fy) AS fy FROM customs_tariff")[0]["fy"]
+    fy, missing = editions.missing(datetime.now(ZoneInfo(settings.timezone)).date(), tariff_fy)
+    if missing:
+        _alert_stale("editions", f"FBR FY{fy}: {len(missing)} document(s) to add",
+                     "\n".join(f"- {m}" for m in missing) + "\nHow: docs/ingestion.md, the FBR jobs.",
+                     ttl=EDITIONS_ALERT_TTL)
+    else:
+        _clear_stale_alert("editions")
+    return missing
+
+
 # ---- wiring ------------------------------------------------------------------
 
 def build_scheduler() -> BlockingScheduler:
@@ -500,6 +519,10 @@ def build_scheduler() -> BlockingScheduler:
     )
     log.info("scheduled %-22s cron=daily 08:05 (EasyData key-expiry warning)",
              "key_expiry_check")
+
+    sched.add_job(editions_check, trigger=CronTrigger(hour=8, minute=10, timezone=settings.timezone),
+                  id="editions_check", name="editions_check")
+    log.info("scheduled %-22s cron=daily 08:10 (FBR's documents of the fiscal year)", "editions_check")
 
     # API request log: drain the Redis stream every minute; roll up + archive daily
     # (05:15 / 05:30 PKT = just after the UTC day closes).

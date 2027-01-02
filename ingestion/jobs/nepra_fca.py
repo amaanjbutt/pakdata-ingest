@@ -33,9 +33,8 @@ with the decision and page each figure is printed on, and every print of a figur
 revised (the 2013 re-determination of July 2012 - May 2013, K-Electric's 2019 re-determination of
 July 2016 - June 2019, corrigenda, review motions). How the file is made and checked: docs/ingestion.md.
 
-This job reads only that file (no network), so it runs in the api container after a deploy that
-changes it:
-    docker compose -f docker-compose.server.yml exec -T api python -m ingestion.run nepra_fca
+This job reads only that file (no network). The VPS runs it every morning, so a deploy that changes the
+file is loaded within a day.
 Vintages: scripts/vintages_nepra_fca.py builds the vintage source (source `nepra_fca`) from the same file.
 """
 from __future__ import annotations

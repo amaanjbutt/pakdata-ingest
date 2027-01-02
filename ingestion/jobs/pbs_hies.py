@@ -15,7 +15,8 @@ Series (dated at the survey year's end, 30 June 2019 / 30 June 2025):
     regional.hies.household_income, regional.hies.household_consumption,
     regional.hies.consumption_per_capita   (Rs per month)
         dims `locality` (total|urban|rural), `quintile` (1-5 by consumption, or all)
-PBS blocks the VPS: run from a workstation when a new HIES report is published.
+PBS blocks the VPS, so this runs on GitHub's runners on the first of each month (pbs.yml). A survey year after
+`SURVEY` on PBS's page is emailed, and a person then adds the new report here, like `pbs_lfs`.
 """
 from __future__ import annotations
 
@@ -24,9 +25,11 @@ import re
 from datetime import date
 
 from ingestion.framework import FetchedFile, IngestionJob, Record
+from ingestion.jobs.pbs_lfs import newest_survey
 
 REPORT_URL = "https://www.pbs.gov.pk/wp-content/uploads/2020/07/HIES-2024-25-Report-Final-2.pdf"
 SOURCE_URL = "https://www.pbs.gov.pk/hies/"
+SURVEY = "2024-25"      # the newest survey read here
 Y1, Y2 = date(2019, 6, 30), date(2025, 6, 30)
 
 _C = dict(module="regional", frequency="survey", source="PBS", source_url=SOURCE_URL)
@@ -113,6 +116,9 @@ class PbsHiesJob(IngestionJob):
     source = "PBS"
 
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
+        newest = newest_survey(self.http_get(SOURCE_URL).decode("utf-8", "replace"))
+        if newest > SURVEY:
+            self.notice(f"PBS has posted its {newest} household survey (HIES); this job still reads {SURVEY}: {SOURCE_URL}")
         return [FetchedFile(filename="hies_2024_25_report.pdf", content=self.http_get(REPORT_URL), when=Y2)]
 
     def parse(self, f: FetchedFile) -> list[Record]:

@@ -18,6 +18,9 @@ The archive has a few clerical slips that we leave out rather than guess at:
     from its only neighbour (jet fuel at 12.0 before 38.4 in 2006), is dropped (`spike`);
   * when one date has two notices, the first listed (PSO's latest entry) wins.
 Every drop is listed in the run's result so it can be checked.
+
+PSO prices every product it sells in every notice, so a product missing from the two newest notices was
+dropped or renamed, and a priced name not in `PRODUCTS` is new or the new name: both are emailed (`changes`).
 """
 from __future__ import annotations
 
@@ -61,22 +64,35 @@ def _text(cell: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", cell)).strip()
 
 
+def _prices(table: str) -> dict[str, float]:
+    """{product label: price} of one notice's table, unsold products ("Rs.0/Ltr", "--") left out."""
+    out: dict[str, float] = {}
+    for row in _ROW.findall(table):
+        cells = [_text(c) for c in _CELL.findall(row)]
+        pm = _PRICE.search(cells[1]) if len(cells) == 2 else None
+        v = float(pm.group(1).replace(",", "")) if pm else 0.0
+        if v > 0:
+            out.setdefault(cells[0], v)
+    return out
+
+
+def changes(text: str) -> list[str]:
+    """What PSO's newest twenty notices (newest first) say about its product list: a product we store that the two
+    newest no longer price, and a priced one we don't store. Pure."""
+    tables = [_prices(m.group(2)) for m in _NOTICE.finditer(text)][:20]
+    newest = {label for t in tables[:2] for label in t}
+    earlier = {label for t in tables[2:] for label in t}
+    return ([f"PSO no longer prices {label} ({PRODUCTS[label][0]}): dropped or renamed?"
+             for label in PRODUCTS if label in earlier - newest]
+            + [f"PSO prices a product this job does not store: {label}" for label in sorted(newest - set(PRODUCTS))])
+
+
 def parse_page(text: str) -> list[tuple[date, dict[str, float]]]:
     """[(effective date, {product label: price})] in the page's (newest-first) order. Pure."""
     out = []
     for m in _NOTICE.finditer(text):
         d = datetime.strptime(m.group(1), "%B %d, %Y").date()
-        prices: dict[str, float] = {}
-        for row in _ROW.findall(m.group(2)):
-            cells = [_text(c) for c in _CELL.findall(row)]
-            if len(cells) != 2 or cells[0] not in PRODUCTS:
-                continue
-            pm = _PRICE.search(cells[1])
-            if pm:
-                v = float(pm.group(1).replace(",", ""))
-                if v > 0:
-                    prices.setdefault(cells[0], v)
-        out.append((d, prices))
+        out.append((d, {label: v for label, v in _prices(m.group(2)).items() if label in PRODUCTS}))
     return out
 
 
@@ -139,7 +155,10 @@ class PsoFuelPricesJob(IngestionJob):
                             when=date.today())]
 
     def parse(self, f: FetchedFile) -> list[Record]:
-        records, dropped = clean_notices(parse_page(f.content.decode("utf-8", "replace")))
+        text = f.content.decode("utf-8", "replace")
+        for change in changes(text):
+            self.notice(change)
+        records, dropped = clean_notices(parse_page(text))
         if not records:
             raise ValueError("no PSO price notices parsed")
         for d in dropped:

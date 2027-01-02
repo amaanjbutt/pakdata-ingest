@@ -2,8 +2,8 @@
 
 Source: https://www.pbs.gov.pk/external-trade-statistics/ links monthly Excel
 workbooks `Export_<Month>-<YYYY>.xlsx` / `Import_<Month>-<YYYY>.xlsx` (same
-/wp-content/uploads/2020/07/ path the SPI bulletins use). PBS rotates older
-files off the page, so coverage is roughly the trailing year.
+/wp-content/uploads/2020/07/ path the SPI bulletins use; the separators vary,
+see _FILE_RE). The page goes back to April 2025 (December 2026).
 
 Sheet layout (verified against Export_June-2026.xlsx):
     col 0  SL.NO          col 1  COMMODITIES        col 2  UNIT
@@ -14,7 +14,9 @@ Sheet layout (verified against Export_June-2026.xlsx):
 
 Each workbook therefore carries **two** usable months, so we ingest the current
 and prior month from every file: that doubles coverage and later files simply
-upsert revised figures over earlier ones.
+upsert revised figures over earlier ones. A month's first figures (its own file)
+never replace stored ones once a later month is held: the file that revised them
+may be gone from PBS's page, or fail to download (see upsert).
 
 Rows form a hierarchy — group headings ('A  FOOD GROUP'), items (' 1.RICE ') and
 sub-items ('   a) BASMATI'). Sub-items are stored parent-qualified
@@ -34,7 +36,9 @@ from app import db
 from ingestion.framework import FetchedFile, IngestionJob
 
 INDEX_URL = "https://www.pbs.gov.pk/external-trade-statistics/"
-_FILE_RE = re.compile(r"/(Export|Import)_([A-Za-z]+)-(\d{4})\.xlsx$", re.I)
+# PBS writes Export_June-2026, Export-October-2025, Export_July_2025, Import_November2025 and, for a file it
+# put up again, Export_August-2026-1
+_FILE_RE = re.compile(r"/(Export|Import)[-_ ]?([A-Za-z]+)[-_ ]?(\d{4})(?:-(\d+))?\.xlsx$", re.I)
 # Sub-item labels look like 'a) BASMATI' / 'b) OTHERS'.
 _SUBITEM_RE = re.compile(r"^[a-z]\)", re.I)
 # A group heading has a single-letter SL.NO.
@@ -55,6 +59,7 @@ class TradeRow:
     quantity: float | None
     value_pkr_mn: float | None
     value_usd_th: float | None
+    first: bool = False     # the month's own file; the next month's file prints it again, revised
 
 
 def _num(v) -> float | None:
@@ -94,6 +99,7 @@ def parse_trade_xlsx(content: bytes, flow: str, month: date) -> list[TradeRow]:
     out: list[TradeRow] = []
     group: str | None = None
     parent: str | None = None
+    wrapped = ""
     seen: set[tuple[str, date]] = set()
 
     for row in ws.iter_rows(values_only=True):
@@ -118,6 +124,14 @@ def parse_trade_xlsx(content: bytes, flow: str, month: date) -> list[TradeRow]:
             group = label
             parent = None
 
+        # A long sub-item runs over two rows, its unit and figures on the second: 'd) MACHINERY SPECIALIZED FOR',
+        # then 'PARTICULAR INDUSTRIES'.
+        if _SUBITEM_RE.match(label) and not _clean(row[2]) and not any(_num(c) for c in row[3:9]):
+            wrapped = label
+            continue
+        if wrapped:
+            label, wrapped = f"{wrapped} {label}", ""
+
         if _SUBITEM_RE.match(label) and parent:
             commodity = f"{parent} / {label}"
         else:
@@ -138,7 +152,7 @@ def parse_trade_xlsx(content: bytes, flow: str, month: date) -> list[TradeRow]:
             seen.add(key)
             out.append(TradeRow(flow=flow, commodity=commodity, obs_date=obs_date,
                                 commodity_group=group, unit=unit, quantity=qty,
-                                value_pkr_mn=pkr, value_usd_th=usd))
+                                value_pkr_mn=pkr, value_usd_th=usd, first=obs_date == month))
 
     if not out:
         raise ValueError(f"no {flow} rows parsed from workbook")
@@ -157,18 +171,18 @@ class PbsExternalTradeJob(IngestionJob):
 
         html = self.http_get(INDEX_URL).decode("utf-8", errors="replace")
         soup = BeautifulSoup(html, "html.parser")
-        out: list[tuple[str, date, str]] = []
+        out: list[tuple[int, str, date, str]] = []
         for a in soup.find_all("a", href=True):
             m = _FILE_RE.search(a["href"])
             if not m:
                 continue
-            flow, month_name, year = m.groups()
+            flow, month_name, year, again = m.groups()
             mi = _MONTHS.get(month_name.lower())
             if not mi:
                 continue
-            out.append((flow.lower(), month_end(int(year), mi), a["href"]))
-        # de-duplicate, newest first
-        uniq = {(f, d): u for f, d, u in out}
+            out.append((int(again or 0), flow.lower(), month_end(int(year), mi), a["href"]))
+        # one file per flow and month (the one put up last), newest first
+        uniq = {(f, d): u for _, f, d, u in sorted(out)}
         return sorted(((f, d, u) for (f, d), u in uniq.items()),
                       key=lambda t: t[1], reverse=True)
 
@@ -211,26 +225,34 @@ class PbsExternalTradeJob(IngestionJob):
         rows = list({(r.flow, r.commodity, r.obs_date): r for r, _ in validated}.values())  # one write per point
         if not rows:
             return 0
-        n = 0
+        insert = """
+                    INSERT INTO trade_flows AS t (flow, commodity, obs_date, commodity_group,
+                                             unit, quantity, value_pkr_mn, value_usd_th,
+                                             revised_at)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s, now())
+                    ON CONFLICT (flow, commodity, obs_date) """
+        newest = {r["flow"]: r["d"] for r in db.query("SELECT flow, max(obs_date) AS d FROM trade_flows GROUP BY flow")}
+        for r in rows:
+            newest[r.flow] = max(newest.get(r.flow, r.obs_date), r.obs_date)
+        # first figures of a month that a later one follows: what is stored may be the revision of a file PBS has taken
+        # off its page or that did not download, so they only fill a gap
+        late = [r.first and r.obs_date < newest[r.flow] for r in rows]
+        values = [(r.flow, r.commodity, r.obs_date, r.commodity_group, r.unit,
+                   r.quantity, r.value_pkr_mn, r.value_usd_th) for r in rows]
         with db.connection() as conn:
             with conn.cursor() as cur:
-                for r in rows:
-                    cur.execute(
-                        """
-                        INSERT INTO trade_flows AS t (flow, commodity, obs_date, commodity_group,
-                                                 unit, quantity, value_pkr_mn, value_usd_th,
-                                                 revised_at)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s,%s, now())
-                        ON CONFLICT (flow, commodity, obs_date) DO UPDATE SET
-                            commodity_group=EXCLUDED.commodity_group, unit=EXCLUDED.unit,
-                            quantity=EXCLUDED.quantity, value_pkr_mn=EXCLUDED.value_pkr_mn,
-                            value_usd_th=EXCLUDED.value_usd_th, revised_at=now()
-                        WHERE (t.commodity_group, t.unit, t.quantity, t.value_pkr_mn, t.value_usd_th)
-                              IS DISTINCT FROM (EXCLUDED.commodity_group, EXCLUDED.unit, EXCLUDED.quantity,
-                                                EXCLUDED.value_pkr_mn, EXCLUDED.value_usd_th)
-                        """,
-                        (r.flow, r.commodity, r.obs_date, r.commodity_group, r.unit,
-                         r.quantity, r.value_pkr_mn, r.value_usd_th),
-                    )
-                    n += 1
-        return n
+                if any(late):
+                    cur.executemany(insert + "DO NOTHING", [v for v, old in zip(values, late) if old])
+                # one batch: a backfill is ~2,800 rows, and a round trip each from a runner would take minutes
+                cur.executemany(
+                    insert + """DO UPDATE SET
+                        commodity_group=EXCLUDED.commodity_group, unit=EXCLUDED.unit,
+                        quantity=EXCLUDED.quantity, value_pkr_mn=EXCLUDED.value_pkr_mn,
+                        value_usd_th=EXCLUDED.value_usd_th, revised_at=now()
+                    WHERE (t.commodity_group, t.unit, t.quantity, t.value_pkr_mn, t.value_usd_th)
+                          IS DISTINCT FROM (EXCLUDED.commodity_group, EXCLUDED.unit, EXCLUDED.quantity,
+                                            EXCLUDED.value_pkr_mn, EXCLUDED.value_usd_th)
+                    """,
+                    [v for v, old in zip(values, late) if not old],
+                )
+        return len(rows)

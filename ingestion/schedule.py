@@ -120,6 +120,11 @@ SCHEDULES: list[Schedule] = [
     # ~11:00 PKT from 15 June to mid-October; the run re-reads the newest three bulletins, so it
     # stays healthy (unchanged rows) between seasons too.
     Schedule("ffd_river_flows", {"hour": 12, "minute": 50}, expected_interval=timedelta(days=3)),
+    # NEPRA's fuel charges and quarterly adjustments: read off its decisions into
+    # backend/data/electricity/nepra_fca.json (the decisions are scans; the kit runs on the PC, a new decision
+    # every month). The job reads only that file, so a deploy that changes it is loaded the next morning, and
+    # a figure set for a quarter in advance the morning after the quarter ends.
+    Schedule("nepra_fca", {"hour": 10, "minute": 10}, expected_interval=timedelta(days=3)),
 ]
 
 
@@ -142,6 +147,10 @@ MONITORED_EXTERNAL: list[Schedule] = [
     Schedule("pbs_cpi_groups", {}, expected_interval=timedelta(days=40)),
     Schedule("pbs_lsm", {}, expected_interval=timedelta(days=40)),
     Schedule("pbs_external_trade", {}, expected_interval=timedelta(days=40)),
+    # The Labour Force Survey and HIES reports: re-read on the 1st of the month, which also looks on PBS's
+    # pages for a newer survey (its report needs its own parser; the run leaves a notice, see external_runs).
+    Schedule("pbs_lfs", {}, expected_interval=timedelta(days=40), stale_on_run=True),
+    Schedule("pbs_hies", {}, expected_interval=timedelta(days=40), stale_on_run=True),
     # publications.yml (Mon + Thu): SBP reviews, quarterly with a lag.
     Schedule("sbp_payment_systems", {}, expected_interval=timedelta(days=130)),
     Schedule("sbp_sme_finance", {}, expected_interval=timedelta(days=130)),
@@ -199,14 +208,10 @@ WORKSTATION: frozenset[str] = frozenset({
     # notifications are scans); the job reads only those files, so it runs in the api container after a
     # deploy that changes them. NEPRA's inventory (scripts/nepra_tariff_inventory.py) runs on the PC.
     "nepra_tariffs",
-    # the fuel charges adjustments: read off NEPRA's decisions into backend/data/electricity/nepra_fca.json
-    # (the decisions are scans); the job reads only that file, so it runs in the api container after a
-    # deploy that changes it. A new decision every month (~the 5th-10th), the kit runs on the PC.
-    "nepra_fca",
     # the State of Industry Reports: read off the yearly PDF into backend/data/electricity/nepra_soi.json; the
     # job reads only that file. One report a year (~Sep-Jan).
     "nepra_soi",
-    "pbs_agri_census", "pbs_lfs", "pbs_hies", "pbs_pslm", "pbs_trade_hs", "kpt_tonnage_history",
+    "pbs_agri_census", "pbs_pslm", "pbs_trade_hs", "kpt_tonnage_history",
     # WAPDA's river-flow workbook: frozen since 20 Dec 2024, and wapda.gov.pk times out from the VPS
     "wapda_river_flows",
 })

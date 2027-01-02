@@ -156,6 +156,7 @@ class MufapFundPortfolioJob(IngestionJob):
             streak_403 = 0
             answered = 0
             first_error: Exception | None = None
+            failed: list[str] = []
             stop_reason = None
             for fid in fund_ids:
                 if time.monotonic() > deadline:
@@ -174,7 +175,8 @@ class MufapFundPortfolioJob(IngestionJob):
                 except Exception as exc:  # skip a bad fund, keep going
                     first_error = first_error or exc
                     streak_403 = streak_403 + 1 if "403" in str(exc) else 0
-                    alerting.alert_unless_403(f"{self.name}: fund fetch failed", f"fund {fid}: {exc}")
+                    if "403" not in str(exc):
+                        failed.append(f"fund {fid}: {exc}")
                     continue
                 streak_403 = 0
                 answered += 1
@@ -183,6 +185,8 @@ class MufapFundPortfolioJob(IngestionJob):
                     total += self._upsert(fid, as_of, rows)
                     funds_done += 1
                 time.sleep(0.3)  # be a good citizen
+            if failed:
+                alerting.alert(f"{self.name}: {len(failed)} fund(s) not fetched", "\n".join(failed[:10]))
             if funds_done == 0 and streak_403 >= MAX_CONSECUTIVE_403:
                 # Blocked from the start: a 403 failure (alert-suppressed), not a partial.
                 raise RuntimeError(f"HTTP Error 403: stopped before any fund — {stop_reason}")

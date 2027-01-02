@@ -7,7 +7,7 @@ Actions (`energy.yml`, from `backend/`):
     pip install rapidocr_onnxruntime pymupdf
     python -m scripts.ocr_merit_orders --db                      # OCR orders not yet in ismo_merit_tokens
     python -m scripts.ocr_merit_orders --import-to-db FILE.json  # one-time: seed the table from a file cache
-    python -m scripts.ocr_merit_orders FILE.json [--only-new]    # workstation: file cache instead of the DB
+    python -m scripts.ocr_merit_orders FILE.json                 # workstation: file cache instead of the DB
 
 It lists every merit-order document through ISMO's documents API (public bearer token read from
 the site's own bundle, as the dashboard does), renders each table page at 200 dpi, straightens it
@@ -74,7 +74,7 @@ def ocr_pdf(content: bytes, eng) -> list[dict]:
     return pages
 
 
-def main(out_path: str, only_new: bool = False) -> None:
+def main(out_path: str) -> None:
     from rapidocr_onnxruntime import RapidOCR
 
     bundle = json.load(open(out_path, encoding="utf-8")) if os.path.exists(out_path) else {"documents": []}
@@ -133,4 +133,4 @@ if __name__ == "__main__":
     elif "--import-to-db" in sys.argv:
         import_to_db(sys.argv[sys.argv.index("--import-to-db") + 1])
     else:
-        main(sys.argv[1], "--only-new" in sys.argv)
+        main(sys.argv[1])

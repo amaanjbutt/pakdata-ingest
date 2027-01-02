@@ -278,7 +278,13 @@ class PbsPslmJob(IngestionJob):
         html = self.http_get(PAGE_URL).decode("utf-8", "replace")
         urls = sorted({u for u in re.findall(r'href="([^"]+/Table-[^"]+\.pdf)"', html)
                        if table_number(u.rsplit("/", 1)[-1]) in SPECS})
+        missing = sorted(set(SPECS) - {table_number(u.rsplit("/", 1)[-1]) for u in urls})
+        if missing:
+            raise ValueError(f"PSLM table(s) {', '.join(missing)} not linked on {PAGE_URL}")
         return [FetchedFile(u.rsplit("/", 1)[-1], self.http_get(u), date.today()) for u in urls]
 
     def parse(self, f: FetchedFile) -> list[Record]:
-        return parse_pdf(f.content, f.filename)
+        records = parse_pdf(f.content, f.filename)
+        if not records:
+            raise ValueError(f"PSLM table {table_number(f.filename)}: no rows read")
+        return records

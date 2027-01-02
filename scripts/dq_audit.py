@@ -305,7 +305,9 @@ def _candidates(limit: int, include_all: bool) -> list[dict]:
     return [{"series_id": s} for s in out[:limit]]
 
 
-def _fetch_easydata(job, quota, key: str) -> dict[date, float | None]:
+def _fetch_easydata(job, quota, key: str, frequency: str) -> dict[date, float | None]:
+    """SBP's current points for one series, dated as the sync stores them (`easydata_dates`)."""
+    from ingestion.easydata_dates import one_per_period, unsettled
     from ingestion.jobs.easydata_sync import _parse_date, _parse_value, easydata_rows
 
     def url(api_key: str) -> str:
@@ -317,7 +319,21 @@ def _fetch_easydata(job, quota, key: str) -> dict[date, float | None]:
     if m:
         _DATASET_NAMES[key.split(".", 1)[0]] = m.group(1).strip()
         _SERIES_NAMES[key] = m.group(3).strip()
-    return {_parse_date(d): _parse_value(v) for k, d, v in easydata_rows(text) if k == key}
+    points, twice = one_per_period(key, frequency, ((_parse_date(d), _parse_value(v))
+                                                    for k, d, v in easydata_rows(text) if k == key))
+    for d, kept, other in unsettled(key, twice):
+        _TWICE.setdefault((key.split(".", 1)[0], d), f"{key}: {kept} kept, {other} dropped")
+    return points
+
+
+# Periods SBP lists under two days with different figures that `easydata_dates.SETTLED` doesn't name yet, one
+# example each. The later day is kept until someone looks the period up in SBP's bulletin.
+_TWICE: dict[tuple[str, date], str] = {}
+
+
+def _twice_notices() -> list[str]:
+    return [f"{code} {d}: SBP lists two figures for this period ({example}). Check its bulletin and add the "
+            "period to ingestion/easydata_dates.py SETTLED" for (code, d), example in sorted(_TWICE.items())]
 
 
 # The first row's "Dataset Name" and "Series Name" — captured while reconciling so series
@@ -384,7 +400,7 @@ def _merged_history(job, quota, key: str, members: list, stats: Counter) -> dict
     out: dict[date, float | None] = {}
     for m in members:
         try:
-            msrc = _fetch_easydata(job, quota, m.easydata_key)
+            msrc = _fetch_easydata(job, quota, m.easydata_key, m.frequency)
         except QuotaExhausted:
             raise
         except Exception:  # noqa: BLE001 — a member SBP no longer serves just stays unconfirmed
@@ -446,21 +462,21 @@ def reconcile_easydata(budget: int = 500, include_all: bool = False, commit: boo
         raise SystemExit("EASYDATA_API_KEY(S) not set")
     quota = QuotaPool(job.api_keys, base_path="./data/dq_quota.json") if len(job.api_keys) > 1 \
         else QuotaCounter("./data/dq_quota.json")
-    key_of = {s.id: s.easydata_key for s in load_series()}
+    configured = {s.id: s for s in load_series()}
     members = merged_members()
     stats: Counter = Counter()
     t_end = time.time() + deadline_s
     for c in _candidates(budget, include_all):
         sid = c["series_id"]
-        key = key_of.get(sid)
-        if key is None:
+        if sid not in configured:
             stats["no_easydata_key"] += 1
             continue
+        key = configured[sid].easydata_key
         if time.time() > t_end or not quota.allow():
             stats["stopped_budget"] += 1
             break
         try:
-            src = _fetch_easydata(job, quota, key)
+            src = _fetch_easydata(job, quota, key, configured[sid].frequency)
         except QuotaExhausted:
             stats["stopped_quota"] += 1
             break
@@ -482,63 +498,13 @@ def reconcile_easydata(budget: int = 500, include_all: bool = False, commit: boo
         _store_reconciliation(sid, "easydata", {**merged, **src}, commit, stats, evidence=f"easydata:{key}")
     if commit:
         _save_dataset_names()
-    if _ALERTS:
+    notices = _ALERTS + _twice_notices()
+    if notices:
         from ingestion import alerting
-        alerting.alert(f"dq_audit: {len(_ALERTS)} validation notices while writing SBP values",
-                       "\n".join(_ALERTS[:20]))
+        alerting.alert(f"dq_audit: {len(notices)} notices while checking SBP values", "\n".join(notices[:20]))
     print(dict(stats))
     if not commit:
         print("dry run — re-run with --commit to store results")
-    return stats
-
-
-def apply_easydata(budget: int = 500, commit: bool = False, deadline_s: int = 50 * 60) -> Counter:
-    """Bring series with reconciliation differences in line with SBP: re-fetch each one,
-    write the points that differ or that we lack (through the sync job's validate +
-    upsert, so they are ordinary publisher revisions/additions), then re-check it.
-    Points we hold that SBP no longer lists, and our deliberate unit-slip fixes, are
-    left alone."""
-    from app import db
-    from ingestion.easydata_config import load_series
-    from ingestion.jobs.easydata_sync import EasyDataSyncJob, QuotaExhausted
-    from ingestion.quota import QuotaCounter, QuotaPool
-
-    job = EasyDataSyncJob(quota_path="./data/dq_quota.json")
-    quota = QuotaPool(job.api_keys, base_path="./data/dq_quota.json") if len(job.api_keys) > 1 \
-        else QuotaCounter("./data/dq_quota.json")
-    key_of = {s.id: s.easydata_key for s in load_series()}
-    todo = [r["series_id"] for r in db.query(
-        """SELECT series_id, count(*) n FROM dq_mismatches WHERE method='easydata' AND kind IN ('value','missing_ours')
-           GROUP BY 1 ORDER BY 2 DESC LIMIT %s""", (budget,))]
-    stats: Counter = Counter()
-    t_end = time.time() + deadline_s
-    for sid in todo:
-        if time.time() > t_end or not quota.allow():
-            stats["stopped_budget"] += 1
-            break
-        key = key_of.get(sid)
-        if not key:
-            stats["no_easydata_key"] += 1
-            continue
-        try:
-            src = _fetch_easydata(job, quota, key)
-        except QuotaExhausted:
-            stats["stopped_quota"] += 1
-            break
-        except Exception:  # noqa: BLE001
-            stats["fetch_error"] += 1
-            continue
-        stats["series_applied"] += 1
-        if commit:
-            _write_source_values(job, sid, src, stats)
-            _store_reconciliation(sid, "easydata", src, True, stats, evidence=f"easydata:{key}")
-    if _ALERTS:
-        from ingestion import alerting
-        alerting.alert(f"dq_audit: {len(_ALERTS)} validation notices while writing SBP values",
-                       "\n".join(_ALERTS[:20]))
-    print(dict(stats))
-    if not commit:
-        print("dry run — re-run with --commit to write")
     return stats
 
 
@@ -1041,8 +1007,6 @@ def main(argv: list[str]) -> None:
     elif cmd == "reconcile-easydata":
         reconcile_easydata(int(flags.get("--budget", 500)), bool(flags.get("--all")), commit,
                            apply=bool(flags.get("--apply")))
-    elif cmd == "apply-easydata":
-        apply_easydata(int(flags.get("--budget", 500)), commit)
     elif cmd == "probe-easydata":
         probe_easydata(args[1:])
     elif cmd == "compare-records":

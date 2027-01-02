@@ -35,6 +35,7 @@ from datetime import date
 
 import pdfplumber
 
+from app import db
 from ingestion.framework import FetchedFile, IngestionJob, Record
 from ingestion.jobs.pbs_cpi_monthly import REVIEWS_PAGE, review_links
 
@@ -227,6 +228,15 @@ class PbsCpiGroupsJob(IngestionJob):
                 content = self.http_get(url)
             except Exception as exc:  # noqa: BLE001 — one area's file must not cost the other
                 errors.append(exc)
+                log.warning("pbs_cpi_groups: %s file unavailable (%s)", area, exc)
+                # the reviews then add only months not stored yet: the file's own stay the file's
+                stored = db.query_one("SELECT max(obs_date) AS d FROM observations WHERE series_id = %(s)s",
+                                      {"s": f"inflation.cpi.{area}.general"})
+                if stored and stored["d"]:
+                    self._file_last[area] = stored["d"]
+                if re.search(r"\b4(?:04|10)\b", str(exc)):
+                    self.notice(f"PBS's {area} group-wise file is no longer at {url}; new months still come from the "
+                                "monthly reviews")
                 continue
             out.append(FetchedFile(filename=f"cpi_groups_{area}.pdf",
                                    content=content, when=date.today()))
@@ -250,8 +260,8 @@ class PbsCpiGroupsJob(IngestionJob):
 
     def parse(self, f: FetchedFile) -> list[Record]:
         if f.filename.startswith("cpi_review_"):
-            last = getattr(self, "_file_last", {})
+            last = self._file_last
             return [r for r in parse_review_groups(f.content)
-                    if r.obs_date > last.get(r.series_id.split(".")[1], date.min)]
+                    if r.obs_date > last.get(r.series_id.split(".")[1], date.max)]
         area = "rural" if "rural" in f.filename else "urban"
         return parse_cpi_groups_pdf(f.content, area=area)

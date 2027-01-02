@@ -148,6 +148,12 @@ class MufapTfcValuationsJob(IngestionJob):
                             first_seen=LEAST(securities.first_seen, EXCLUDED.first_seen),
                             last_seen=GREATEST(securities.last_seen, EXCLUDED.last_seen),
                             updated_at=now()
+                        WHERE (securities.security_type, securities.name, securities.rating_category,
+                               securities.first_seen, securities.last_seen)
+                              IS DISTINCT FROM (EXCLUDED.security_type, COALESCE(EXCLUDED.name, securities.name),
+                                                COALESCE(EXCLUDED.rating_category, securities.rating_category),
+                                                LEAST(securities.first_seen, EXCLUDED.first_seen),
+                                                GREATEST(securities.last_seen, EXCLUDED.last_seen))
                         """,
                         (r.code, SECURITY_TYPE, r.name, r.rating_category, obs_date, obs_date),
                     )

@@ -16,18 +16,22 @@ Series (dims `province` [absent = Pakistan], `sex` [all|male|female], `standard`
 [19th ICLS | 13th ICLS]); dated at the survey year's end (30 June):
     regional.lfs.unemployment_rate / employment_to_population / participation_rate   (percent)
     regional.lfs.employed / unemployed / labour_force / out_of_labour_force / working_age_population  (million)
-PBS blocks the VPS: run from a workstation when a new LFS report is published.
+PBS blocks the VPS, so this runs on GitHub's runners on the first of each month (pbs.yml). A run also reads
+PBS's survey page: a survey year after `SURVEY` among its files is emailed, and a person then adds the new
+report here (its tables move from edition to edition).
 """
 from __future__ import annotations
 
 import io
 import re
 from datetime import date
+from urllib.parse import unquote
 
 from ingestion.framework import FetchedFile, IngestionJob, Record
 
 REPORT_URL = "https://www.pbs.gov.pk/wp-content/uploads/2020/07/LFS-2024-25-Annual-Report.pdf"
 SOURCE_URL = "https://www.pbs.gov.pk/labour-force-statistics/"
+SURVEY = "2024-25"      # the newest survey read here
 TABLES = {"3.3": (date(2025, 6, 30), "19th ICLS"), "3.4": (date(2021, 6, 30), "13th ICLS"),
           "3.5": (date(2025, 6, 30), "13th ICLS")}
 _COLS = ["employed", "unemployed", "labour_force", "out_of_labour_force", "working_age_population",
@@ -96,11 +100,31 @@ def parse_key_tables(text: str) -> list[Record]:
     return out
 
 
+_FILE_LINK = re.compile(r'<a\b[^>]*href="([^"]+\.(?:pdf|zip|xlsx?))"[^>]*>(.*?)</a>', re.S | re.I)
+_SURVEY_YEAR = re.compile(r"(?<!\d)(20\d\d)\s?[-–_]\s?(\d\d)(?!\d)")
+_NOT_RESULTS = re.compile(r"question|manual|coding|introduction", re.I)   # posted before the survey is done
+
+
+def newest_survey(page: str) -> str:
+    """The latest survey year ("2024-25") among the results files a PBS survey page links. Pure."""
+    years = set()
+    for href, label in _FILE_LINK.findall(page):
+        text = unquote(href.rsplit("/", 1)[-1]) + " " + re.sub(r"<[^>]+>", " ", label)
+        if not _NOT_RESULTS.search(text):
+            years |= {f"{a}-{b}" for a, b in _SURVEY_YEAR.findall(text) if int(b) == (int(a) + 1) % 100}
+    if not years:
+        raise ValueError("no survey results linked on PBS's page — layout changed?")
+    return max(years)
+
+
 class PbsLfsJob(IngestionJob):
     name = "pbs_lfs"
     source = "PBS"
 
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
+        newest = newest_survey(self.http_get(SOURCE_URL).decode("utf-8", "replace"))
+        if newest > SURVEY:
+            self.notice(f"PBS has posted its {newest} labour force survey; this job still reads {SURVEY}: {SOURCE_URL}")
         return [FetchedFile(filename="lfs_2024_25_report.pdf", content=self.http_get(REPORT_URL),
                             when=date(2025, 6, 30))]
 

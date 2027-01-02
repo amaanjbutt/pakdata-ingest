@@ -41,6 +41,7 @@ from app import db
 from ingestion import alerting, storage
 from ingestion.discover_easydata import parse_dataset_meta
 from ingestion.easydata_config import EasyDataSeries, by_easydata_key, load_series
+from ingestion.easydata_dates import one_per_period
 from ingestion.framework import IngestionJob, Record
 from ingestion.quota import QuotaCounter, QuotaPool
 
@@ -290,15 +291,16 @@ def easydata_rows(text: str) -> list[tuple[str, str, str | None]]:
 def parse_easydata_json(text: str) -> list[Record]:
     """Parse an EasyData series-data JSON payload into catalog-mapped records.
     Rows are mapped to catalog ids via the 'Series Key' column; unknown keys are
-    skipped. Pure — no DB/network."""
+    skipped; a month SBP lists under two days is one record (`easydata_dates`).
+    Pure — no DB/network."""
     mapping = by_easydata_key()
-    records: list[Record] = []
+    points: dict[str, list[tuple[date, float | None]]] = {}
     for key, d, v in easydata_rows(text):
-        cfg = mapping.get(key)
-        if cfg is None:
-            continue
-        records.append(Record(cfg.id, _parse_date(d), _parse_value(v), {}))
-    return records
+        if key in mapping:
+            points.setdefault(key, []).append((_parse_date(d), _parse_value(v)))
+    return [Record(mapping[key].id, d, v, {})
+            for key, pts in points.items()
+            for d, v in one_per_period(key, mapping[key].frequency, pts)[0].items()]
 
 
 class EasyDataSyncJob(IngestionJob):

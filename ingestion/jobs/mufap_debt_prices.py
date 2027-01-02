@@ -68,6 +68,8 @@ _LEGACY_CODE_RE = re.compile(r"^GOPIS(?:([VF])|[-\s]+([VF])RR|-\d{1,2}(?=-))?[-\
                              re.I)
 # The three sukuk (all variable rate) whose old names don't say the type
 _UNTYPED = {date(2025, 4, 30): "VRR", date(2025, 5, 29): "VRR", date(2025, 6, 24): "VRR"}
+# Two fixed-rate sukuk (SBP's GIS (FRR) - 14 and - 31) that MUFAP's files of 21, 22 and 25 Sep 2023 call GOPISV
+_FIXED_RATE = {date(2027, 11, 16), date(2028, 9, 20)}
 # Floating-rate PIBs in the brokers' table and in the sheet named by maturity
 _PIB_NO_RE = re.compile(r"^PIB-?FRB-?\d+$", re.I)
 _GOPFB_RE = re.compile(r"^GOPFB-?(.*)$", re.I)
@@ -280,6 +282,8 @@ def parse_legacy_broker_quotes(text: str) -> list[PriceRow]:
         if maturity is None:
             continue
         rate_type = f"{(short or long).upper()}RR" if short or long else _UNTYPED.get(maturity)
+        if maturity in _FIXED_RATE:
+            rate_type = "FRR"
         price = _last_number(row[1:]) if col is None else _num(row[col]) if col < len(row) else None
         if price is None or price <= 0 or rate_type is None:
             continue
@@ -414,6 +418,13 @@ class MufapDebtPricesJob(IngestionJob):
                             first_seen=LEAST(securities.first_seen, EXCLUDED.first_seen),
                             last_seen=GREATEST(securities.last_seen, EXCLUDED.last_seen),
                             updated_at=now()
+                        WHERE (securities.security_type, securities.sbp_code, securities.rate_type,
+                               securities.maturity_date, securities.first_seen, securities.last_seen)
+                              IS DISTINCT FROM (EXCLUDED.security_type, COALESCE(EXCLUDED.sbp_code, securities.sbp_code),
+                                                COALESCE(EXCLUDED.rate_type, securities.rate_type),
+                                                COALESCE(EXCLUDED.maturity_date, securities.maturity_date),
+                                                LEAST(securities.first_seen, EXCLUDED.first_seen),
+                                                GREATEST(securities.last_seen, EXCLUDED.last_seen))
                         """,
                         (r.code, r.security_type, r.sbp_code, r.rate_type,
                          r.maturity_date, obs_date, obs_date),

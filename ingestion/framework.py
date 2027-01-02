@@ -18,6 +18,7 @@ from app import db
 from ingestion import alerting, storage
 
 log = logging.getLogger("pakdata.ingest")
+NOTICE = "notice: "     # starts a line of ingestion_runs.error that is for a person, not a failure
 
 
 @dataclass
@@ -79,6 +80,7 @@ def canonicalize_id(sid: str) -> str:
 class IngestionJob:
     name: str = "base"
     source: str = "UNKNOWN"
+    _notices: tuple[str, ...] = ()
     # Records dropped by the last validate() call (bounds/date gates).
     last_rejects: list[str] = []
 
@@ -96,6 +98,18 @@ class IngestionJob:
         """Scrub secrets (e.g. API keys) from error text before it is stored or
         alerted. Default is a no-op; jobs with credentials override this."""
         return text
+
+    def notice(self, text: str) -> None:
+        """Something a person has to look at although the run went well: a product gone from the
+        publisher's page, a newer report than the one read here. Kept in `ingestion_runs.error`, from
+        where the VPS emails it once and again every month it lasts (ingestion/external_runs.py), so
+        keep the text the same from run to run."""
+        log.warning("%s: %s", self.name, text)
+        if text not in self._notices:
+            self._notices += (text,)
+
+    def _with_notices(self, error: str | None = None) -> str | None:
+        return "\n".join([*([error] if error else []), *(NOTICE + n for n in self._notices)]) or None
 
     # ---- HTTP helper ---------------------------------------------------------
 
@@ -338,11 +352,11 @@ class IngestionJob:
                         log.warning("%s: webhook delivery error: %s", self.name, self.redact(str(exc)))
             if failures:
                 msg = f"{len(failures)}/{len(files)} file(s) skipped: {failures[0]}"
-                self._finish(run_id, "partial", rows, msg, raw_path)
+                self._finish(run_id, "partial", rows, self._with_notices(msg), raw_path)
                 alerting.alert(f"{self.name}: some files unparseable", msg)
                 log.info("%s: upserted %d rows (%d files skipped)", self.name, rows, len(failures))
                 return {"status": "partial", "rows": rows, "skipped": len(failures)}
-            self._finish(run_id, "success", rows, None, raw_path)
+            self._finish(run_id, "success", rows, self._with_notices(), raw_path)
             log.info("%s: upserted %d rows", self.name, rows)
             return {"status": "success", "rows": rows}
         except Exception as exc:

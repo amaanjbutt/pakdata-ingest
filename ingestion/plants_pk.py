@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from ingestion import discos_pk
+
 
 @dataclass(frozen=True)
 class Plant:
@@ -303,12 +305,6 @@ PLANTS: list[Plant] = [
     P("Thal Industries (captive)", "Bagasse"),
 ]
 
-DISCOS = {  # canonical spellings of the distribution companies
-    "fesco": "FESCO", "gepco": "GEPCO", "hesco": "HESCO", "iesco": "IESCO", "lesco": "LESCO",
-    "mepco": "MEPCO", "pesco": "PESCO", "qesco": "QESCO", "sepco": "SEPCO", "tesco": "TESCO",
-    "kelectric": "K-Electric", "ke": "K-Electric", "kesc": "K-Electric",
-}
-
 
 def _key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
@@ -397,7 +393,7 @@ def canon_plant(raw: str) -> dict[str, str]:
 
 
 def canon_disco(raw: str) -> str:
-    return DISCOS.get(_key(raw), raw.strip())
+    return discos_pk.canon(raw) or raw.strip()
 
 
 def unknown_names() -> list[str]:

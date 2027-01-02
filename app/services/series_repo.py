@@ -471,12 +471,20 @@ def list_auctions(
     return db.query(sql, params)
 
 
+# The one rule for an active fund, for SQL with `funds f`: a NAV in the 30 days up to the newest NAV held. A
+# matured or closed plan stops reporting; `funds.is_active` can't tell (the import sets it on every fund it ever
+# saw). Counted from our newest NAV, so a month without the publisher doesn't close every fund.
+LIVE_FUND = ("EXISTS (SELECT 1 FROM fund_navs ln WHERE ln.fund_id = f.fund_id AND ln.obs_date > "
+             "(SELECT least(max(obs_date), current_date) FROM fund_navs) - 30)")
+
+
 def list_funds(
     amc: str | None = None, category: str | None = None,
     sector: str | None = None, q: str | None = None, limit: int = 1000,
+    include_closed: bool = False,
 ) -> list[dict]:
-    """Funds with their latest NAV (Phase: MUFAP fund NAVs)."""
-    clauses = ["f.is_active = true"]
+    """Active funds (see LIVE_FUND) with their latest NAV; `include_closed` adds the rest."""
+    clauses = ["true" if include_closed else LIVE_FUND]
     params: dict[str, Any] = {"limit": limit}
     if amc:
         clauses.append("f.amc ILIKE %(amc)s")
@@ -514,7 +522,7 @@ def fund_screener(limit: int = 2000) -> list[dict]:
     per-fund fan-out (~540×3 calls) to `/returns`, `/expenses` and `/nav`.
     Annualized volatility is a fast-follow (a nightly rollup), left null here.
     """
-    sql = """
+    sql = f"""
         SELECT f.fund_id, f.name, f.amc, f.sector, f.category,
                f.inception_date, f.note,
                n.obs_date AS nav_date, n.nav,
@@ -534,7 +542,7 @@ def fund_screener(limit: int = 2000) -> list[dict]:
             SELECT obs_date, ter_ytd FROM fund_expenses
             WHERE fund_id = f.fund_id ORDER BY obs_date DESC LIMIT 1
         ) e ON true
-        WHERE f.is_active = true
+        WHERE {LIVE_FUND}
         ORDER BY f.name
         LIMIT %(limit)s
     """
@@ -720,14 +728,13 @@ def trade_flows(
 def catalog_totals() -> dict:
     """The ONE set of headline counts the site, docs and llms.txt use (2026-10-04 —
     the copy had drifted across 16,579 / 22,900 / 23,000+ and 540 / 590 / 600 funds).
-    series = active series (what the catalog serves); funds = funds that reported a
-    NAV in the last 30 days (excludes closed/matured funds still in the table)."""
+    series = active series (what the catalog serves); funds = active funds (LIVE_FUND:
+    excludes closed/matured funds still in the table); amcs = companies with one."""
     row = db.query_one(
-        """
+        f"""
         SELECT (SELECT count(*) FROM series WHERE is_active)::int AS series,
-               (SELECT count(DISTINCT fund_id) FROM fund_navs
-                 WHERE obs_date > now() - interval '30 days')::int AS funds,
-               (SELECT count(DISTINCT amc) FROM funds WHERE is_active)::int AS amcs,
+               (SELECT count(*) FROM funds f WHERE {LIVE_FUND})::int AS funds,
+               (SELECT count(DISTINCT f.amc) FROM funds f WHERE {LIVE_FUND})::int AS amcs,
                (SELECT count(*) FROM securities)::int AS securities
         """
     )

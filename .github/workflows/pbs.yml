@@ -73,6 +73,7 @@ jobs:
             [ $dom -le 15 ] && jobs="$jobs pbs_cpi_groups"
             [ $dom -ge 10 ] && [ $dom -le 22 ] && jobs="$jobs pbs_external_trade"
             [ $dom -ge 10 ] && [ $dom -le 27 ] && jobs="$jobs pbs_lsm"
+            [ $dom -eq 1 ] && jobs="$jobs pbs_lfs pbs_hies"   # yearly reports: is there a newer one?
           fi
           echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
           echo "due today:$jobs"

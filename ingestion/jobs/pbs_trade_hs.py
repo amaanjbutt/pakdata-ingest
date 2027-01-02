@@ -384,6 +384,8 @@ class PbsTradeHsJob(IngestionJob):
 
         html = self.http_get(INDEX_URL).decode("utf-8", "replace")
         urls = sorted({u for u in re.findall(r'href="([^"]+)"', html) if _LINKED.search(u.rsplit("/", 1)[-1])})
+        if not any("D-10" in u for u in urls):   # the newest year's volumes; PBS keeps them linked
+            raise ValueError(f"no D-10 volumes linked on {INDEX_URL} — page or file names changed?")
         if backfill:
             urls = [f"https://web.archive.org/web/{ts}id_/{u}" for ts, u in ARCHIVED] + urls
         else:
@@ -410,5 +412,8 @@ class PbsTradeHsJob(IngestionJob):
         from scripts.load_trade_hs import upsert_rows
 
         recs = [r for r, _ in validated]
-        return upsert_rows([r for r in recs if isinstance(r, TradeHsRow)],
-                           [r for r in recs if isinstance(r, CodeMeta)])
+        rows = [r for r in recs if isinstance(r, TradeHsRow)]
+        if len({(r.flow, r.code, r.fy, r.country) for r in rows}) < len(rows):
+            # a year is printed in several volumes; only the script lays the later print over the earlier one
+            raise ValueError("these volumes print the same figures more than once: load them with scripts.load_trade_hs")
+        return upsert_rows(rows, [r for r in recs if isinstance(r, CodeMeta)])

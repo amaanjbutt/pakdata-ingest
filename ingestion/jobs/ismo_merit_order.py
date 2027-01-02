@@ -24,7 +24,7 @@ import json
 import os
 import re
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, timedelta
 
 from ingestion.framework import FetchedFile, IngestionJob, Record
 from ingestion.plants_pk import canon_plant
@@ -175,15 +175,43 @@ def tidy_name(name: str) -> str:
     return re.sub(r"(?<!Unit )-([Il1]{1,3})\b", lambda m: "-" + m.group(1).replace("l", "I").replace("1", "I"), name)
 
 
+# Two units of one plant on the same fuel, told apart only by a Roman numeral the scan often loses a stroke of
+# ("Block-II" read as "Block-l"). In every order where both numerals are legible (134 pairs, June 2024 to December
+# 2026) the same unit is the cheaper one, so a pair is named by cost: (name begins with, the cheaper, the dearer).
+_PAIRS = [("kapcob", "KAPCO Block-I", "KAPCO Block-II"),
+          ("aitern", "ALTERN ENERGY LTD. (Ph-II)", "ALTERN ENERGY LTD. (Ph-I)")]
+
+
+def name_pairs(rows: list[dict]) -> list[dict]:
+    """One order's rows with KAPCO's blocks and Altern's phases under their right names. Pure."""
+    out = [dict(r) for r in rows]
+    for start, cheaper, dearer in _PAIRS:
+        by_fuel: dict[str, list[dict]] = defaultdict(list)
+        for r in out:
+            if _key(r["plant"]).startswith(start):
+                by_fuel[r["fuel"]].append(r)
+        for pair in by_fuel.values():
+            costs = sorted({r["specific"] for r in pair})
+            for r in pair:
+                if len(costs) == 2:
+                    r["plant"] = cheaper if r["specific"] == costs[0] else dearer
+                else:  # one unit alone: only its numeral can say which
+                    m = re.search(r"-\s*([Il1|!]{1,3})\)?$", r["plant"])
+                    one, two = sorted((cheaper, dearer), key=len)
+                    r["plant"] = "" if m is None else one if len(m.group(1)) == 1 else two
+    return [r for r in out if r["plant"]]
+
+
 def signature(name: str) -> tuple:
     """The parts of a plant name that tell units apart and must match exactly before two spellings
-    are merged: (CC)/(OC)/(HSD), unit numbers, upto/above a threshold. Pure."""
+    are merged: (CC)/(OC)/(HSD), unit numbers, upto/above a threshold, the unit of a pair. Pure."""
     n = name.lower().replace("(0c)", "(oc)").replace("(o0)", "(oc)").replace("（", "(")
     tags = tuple(sorted(set(re.findall(r"\((cc|oc|hsd)\)", n))))
     units = tuple(re.sub(r"\s", "", u) for u in re.findall(r"unit\s*-?\s*(\d+(?:\s*-\s*\d+)?)", n))
     # the scan often drops the space ("Above61,904MWh") or misreads a letter ("Uplo61,904", "abovo152,375")
     limit = tuple(re.findall(r"\(\s*(ab|up)", n))
-    return tags, units, limit
+    pair = next((p_name for p in _PAIRS for p_name in p[1:] if p_name == name), None)
+    return tags, units, limit, pair
 
 
 def to_records(bundle: dict) -> list[Record]:
@@ -197,8 +225,8 @@ def to_records(bundle: dict) -> list[Record]:
         d = effective_date(doc.get("title") or "", doc.get("url") or "")
         if d is None:
             continue
-        for page in doc.get("pages", []):
-            rows += [(d, r) for r in parse_page(page["tokens"], page["width"])]
+        rows += [(d, r) for r in name_pairs([r for page in doc.get("pages", [])
+                                             for r in parse_page(page["tokens"], page["width"])])]
     freq = Counter(_key(r["plant"]) for _, r in rows)
     sig = {_key(r["plant"]): signature(r["plant"]) for _, r in rows}
     canon: dict[str, str] = {}
@@ -239,6 +267,23 @@ def to_records(bundle: dict) -> list[Record]:
     return out
 
 
+def thin_orders(bundle: dict, since: date) -> list[str]:
+    """Orders from `since` on of which under three quarters of the plants could be read: a poor scan loses rows
+    without an error. An order numbers its plants, so its last serial number says how many it lists (one that
+    follows another closely: a lone "88" on a 53-plant order is a misread 58). Pure."""
+    out = []
+    for doc in bundle.get("documents", []):
+        d = effective_date(doc.get("title") or "", doc.get("url") or "")
+        if d is None or d < since:
+            continue
+        rows = [r for page in doc.get("pages", []) for r in parse_page(page["tokens"], page["width"])]
+        serials = {r["rank"] for r in rows if r["rank"]}
+        listed = max((n for n in serials if serials & {n - 1, n - 2, n - 3}), default=0)
+        if not rows or len(rows) < 0.75 * listed:
+            out.append(f"merit order of {d}: {len(rows)} of {listed or '?'} plants could be read from the scan")
+    return out
+
+
 class IsmoMeritOrderJob(IngestionJob):
     name = "ismo_merit_order"
     source = "ISMO"
@@ -257,7 +302,10 @@ class IsmoMeritOrderJob(IngestionJob):
         raise RuntimeError("no merit-order OCR tokens: ismo_merit_tokens is empty and there is no token file")
 
     def parse(self, f: FetchedFile) -> list[Record]:
-        return to_records(json.loads(f.content))
+        bundle = json.loads(f.content)
+        for text in thin_orders(bundle, date.today() - timedelta(days=45)):
+            self.notice(text)
+        return to_records(bundle)
 
     def upsert(self, validated: list[tuple[Record, bool]]) -> int:
         n = super().upsert(validated)

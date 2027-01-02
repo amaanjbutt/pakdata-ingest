@@ -319,6 +319,10 @@ class MufapFundNavsJob(IngestionJob):
                         name=EXCLUDED.name, amc=EXCLUDED.amc, sector=EXCLUDED.sector,
                         category=EXCLUDED.category, inception_date=EXCLUDED.inception_date,
                         trustee=EXCLUDED.trustee, is_active=true, updated_at=now()
+                    WHERE (funds.name, funds.amc, funds.sector, funds.category, funds.inception_date, funds.trustee,
+                           funds.is_active)
+                          IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.amc, EXCLUDED.sector, EXCLUDED.category,
+                                            EXCLUDED.inception_date, EXCLUDED.trustee, true)
                     """,
                     fund_params,
                 )
