@@ -641,7 +641,7 @@ def debt_trades(date_from=None, date_to=None, issue: str | None = None,
         SELECT trade_date, bats, issue_name, issue_date, maturity_date, listed,
                face_value, volume, value_mn, price_pct
         FROM debt_trades WHERE {' AND '.join(clauses)}
-        ORDER BY trade_date DESC, issue_name LIMIT %(limit)s
+        ORDER BY trade_date DESC, issue_name, id LIMIT %(limit)s
         """,
         params,
     )
