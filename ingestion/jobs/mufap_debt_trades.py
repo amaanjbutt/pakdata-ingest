@@ -19,17 +19,19 @@ import io
 import json
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pdfplumber
 
 from app import db
-from ingestion.framework import FetchedFile, IngestionJob
+from ingestion.framework import FetchedFile
+from ingestion.jobs.mufap_pkrv import listed_on
+from ingestion.listed_files import ListedFile, ListedFilesJob
 
 LIST_URL = "https://www.mufap.com.pk/WebRegulations/GetSecpFileById"
 FILE_BASE = "https://www.mufap.com.pk"
 TAB_ID = 45
-INCREMENTAL_FILES = 2  # newest month-to-date file(s); dedup handles overlap
+INCREMENTAL_FILES = 2  # newest month-to-date file(s), read on every run; dedup handles overlap
 
 # Case-insensitive: since mid-2026 MUFAP prints "Non-Bats" (the old upper-case-only
 # pattern silently dropped every such trade) and the occasional "Unliisted" typo.
@@ -136,7 +138,27 @@ def parse_debt_trades(pdf_bytes: bytes) -> list[TradeRow]:
     return rows
 
 
-class MufapDebtTradesJob(IngestionJob):
+def list_day(item: dict) -> date:
+    """The day a list runs to: its title's ("… – Oct 31"). The list's own date, which gives the year, can be the day
+    it was put up (3 November 2026 for that one). Pure."""
+    listed = listed_on(item) or date.today()
+    titled = re.search(r"([A-Z][a-z]{2})[a-z]*\.?\s+(\d{1,2})\s*$", str(item.get("Title", "")))
+    day = _date(f"{titled.group(1)} {titled.group(2)} {listed.year}", ("%b %d %Y",)) if titled else None
+    if day is None:
+        return listed
+    return day if day <= listed + timedelta(days=31) else day.replace(year=day.year - 1)  # December's, listed in January
+
+
+def month_ends(files: list[ListedFile]) -> list[ListedFile]:
+    """The last list of every month but the newest, then the newest few. Each list holds its month so far, so these
+    hold every trade: a day without a list of its own is no gap, and no table says which lists were read. Pure."""
+    files = sorted(files, key=lambda f: f.day)
+    last = {(f.day.year, f.day.month): i for i, f in enumerate(files)}
+    keep = {*last.values(), *range(max(0, len(files) - INCREMENTAL_FILES), len(files))}
+    return [files[i] for i in sorted(keep)]
+
+
+class MufapDebtTradesJob(ListedFilesJob):
     name = "mufap_debt_trades"
     source = "MUFAP"
 
@@ -150,28 +172,22 @@ class MufapDebtTradesJob(IngestionJob):
         if isinstance(items, str):
             items = json.loads(items)
         pdfs = [i for i in items if str(i.get("FilePath", "")).lower().split("?")[0].endswith(".pdf")]
-        pdfs = pdfs if backfill else pdfs[-INCREMENTAL_FILES:]
-        out: list[FetchedFile] = []
-        errors: list[Exception] = []
+        files = []
         for item in pdfs:
             fp = str(item.get("FilePath", ""))
-            url = fp if fp.startswith("http") else FILE_BASE + "/" + fp.lstrip("/")
-            try:
-                content = self.http_get(url)
-            except Exception as exc:  # noqa: BLE001 — one file must not cost the others
-                errors.append(exc)
-                continue
-            if content[:4] != b"%PDF":  # a block page with status 200
-                errors.append(ValueError(f"{url} is not a PDF ({len(content)} bytes)"))
-                continue
-            out.append(FetchedFile(filename=str(item.get("Title", "trades")).strip() + ".pdf",
-                                   content=content, when=date.today()))
-        if errors and not out:  # blocked or down, not "no new data"
-            raise errors[0]
-        return out
+            files.append(ListedFile("debt trades", list_day(item),
+                                    fp if fp.startswith("http") else FILE_BASE + "/" + fp.lstrip("/"),
+                                    str(item.get("Title", "trades")).strip() + ".pdf"))
+        return self.fetch_listed(files if backfill else month_ends(files), INCREMENTAL_FILES, backfill)
+
+    def held_days(self, since: date) -> None:
+        """Can't be told from `debt_trades`: most days have no trade. So the month-end lists are read every time."""
 
     def parse(self, f: FetchedFile):
-        return parse_debt_trades(f.content)
+        rows = parse_debt_trades(f.content)
+        if not rows:  # MUFAP puts up a month's first list after its first trade
+            raise ValueError("no trades read from a MUFAP trades list")
+        return rows
 
     def validate(self, records):
         # Dedicated table — the generic catalog gates don't apply.

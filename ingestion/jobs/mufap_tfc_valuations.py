@@ -23,14 +23,14 @@ from datetime import date, datetime
 import pdfplumber
 
 from app import db
-from ingestion.framework import FetchedFile, IngestionJob
+from ingestion.framework import FetchedFile
+from ingestion.jobs.mufap_pkrv import listed_on
+from ingestion.listed_files import ListedFile, ListedFilesJob
 
 LIST_URL = "https://www.mufap.com.pk/WebRegulations/GetSecpFileById"
 FILE_BASE = "https://www.mufap.com.pk"
 TAB_ID = 44
-# One PDF per business day. Six, not three, so a run after a few blocked days (2026-11-10 → 13:
-# every runner stopped by the fund-page check) still reaches back to the first missed day.
-INCREMENTAL_FILES = 6
+INCREMENTAL_FILES = 6  # one PDF per business day, read on every run; older days only when we don't hold them
 SECURITY_TYPE = "tfc_sukuk"
 
 _ROW_RE = re.compile(
@@ -88,7 +88,17 @@ def parse_tfc_pdf(pdf_bytes: bytes, fallback_date: date | None = None) -> tuple[
     return (obs_date or fallback_date or date.today()), rows
 
 
-class MufapTfcValuationsJob(IngestionJob):
+def sheet_day(item: dict) -> date:
+    """The day a sheet is for: the one in its file name (v2310202625583.pdf), which is the sheet's own "as of" on all
+    675 days stored by January 2027. The list's date is now and then the day it was put up. Pure."""
+    named = re.search(r"/v(\d{8})", str(item.get("FilePath", "")))
+    try:
+        return datetime.strptime(named.group(1), "%d%m%Y").date() if named else listed_on(item) or date.today()
+    except ValueError:
+        return listed_on(item) or date.today()
+
+
+class MufapTfcValuationsJob(ListedFilesJob):
     name = "mufap_tfc_valuations"
     source = "MUFAP"
 
@@ -100,25 +110,14 @@ class MufapTfcValuationsJob(IngestionJob):
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         items = json.loads(self._post_json(LIST_URL, {"fk_HeaderSubMenuTabId": TAB_ID}))["data"]
         pdfs = [i for i in items if str(i.get("FilePath", "")).lower().split("?")[0].endswith(".pdf")]
-        # The list is oldest-first, and so is the reading: a security's newest name and rating are kept. An
-        # incremental run takes the newest.
-        pdfs = pdfs if backfill else pdfs[-INCREMENTAL_FILES:]
-        out: list[FetchedFile] = []
-        errors: list[Exception] = []
-        for item in pdfs:
-            try:
-                content = self.http_get(FILE_BASE + item["FilePath"])
-            except Exception as exc:  # noqa: BLE001 — one day's file must not cost the others
-                errors.append(exc)
-                continue
-            if content[:4] != b"%PDF":  # a block page with status 200
-                errors.append(ValueError(f"{item['FilePath']} is not a PDF ({len(content)} bytes)"))
-                continue
-            out.append(FetchedFile(filename=str(item.get("Title", "tfc")).strip() + ".pdf",
-                                   content=content, when=date.today()))
-        if errors and not out:  # blocked or down, not "no new data"
-            raise errors[0]
-        return out
+        files = [ListedFile("TFC valuation", sheet_day(i), FILE_BASE + i["FilePath"],
+                            str(i.get("Title", "tfc")).strip() + ".pdf") for i in pdfs]
+        return self.fetch_listed(files, INCREMENTAL_FILES, backfill)
+
+    def held_days(self, since: date) -> set[tuple[str, date]]:
+        return {("TFC valuation", r["obs_date"]) for r in db.query(
+            "SELECT DISTINCT p.obs_date FROM security_prices p JOIN securities s USING (code) "
+            "WHERE p.obs_date >= %(since)s AND s.security_type = %(type)s", {"since": since, "type": SECURITY_TYPE})}
 
     def parse(self, f: FetchedFile):
         obs_date, rows = parse_tfc_pdf(f.content, f.when)
@@ -132,42 +131,36 @@ class MufapTfcValuationsJob(IngestionJob):
         pairs = [r for r, _ in validated]
         if not pairs:
             return 0
-        n = 0
-        with db.connection() as conn:
-            with conn.cursor() as cur:
-                for obs_date, r in pairs:
-                    cur.execute(
-                        """
-                        INSERT INTO securities (code, security_type, name, rating_category,
-                                                first_seen, last_seen, updated_at)
-                        VALUES (%s,%s,%s,%s,%s,%s, now())
-                        ON CONFLICT (code) DO UPDATE SET
-                            security_type=EXCLUDED.security_type,
-                            name=COALESCE(EXCLUDED.name, securities.name),
-                            rating_category=COALESCE(EXCLUDED.rating_category, securities.rating_category),
-                            first_seen=LEAST(securities.first_seen, EXCLUDED.first_seen),
-                            last_seen=GREATEST(securities.last_seen, EXCLUDED.last_seen),
-                            updated_at=now()
-                        WHERE (securities.security_type, securities.name, securities.rating_category,
-                               securities.first_seen, securities.last_seen)
-                              IS DISTINCT FROM (EXCLUDED.security_type, COALESCE(EXCLUDED.name, securities.name),
-                                                COALESCE(EXCLUDED.rating_category, securities.rating_category),
-                                                LEAST(securities.first_seen, EXCLUDED.first_seen),
-                                                GREATEST(securities.last_seen, EXCLUDED.last_seen))
-                        """,
-                        (r.code, SECURITY_TYPE, r.name, r.rating_category, obs_date, obs_date),
-                    )
-                    cur.execute(
-                        """
-                        INSERT INTO security_prices (code, obs_date, price, traded_status, revised_at)
-                        VALUES (%s,%s,%s,%s, now())
-                        ON CONFLICT (code, obs_date) DO UPDATE SET
-                            price=EXCLUDED.price, traded_status=EXCLUDED.traded_status,
-                            revised_at=now()
-                        WHERE (security_prices.price, security_prices.traded_status)
-                              IS DISTINCT FROM (EXCLUDED.price, EXCLUDED.traded_status)
-                        """,
-                        (r.code, obs_date, r.price, r.traded_status),
-                    )
-                    n += 1
-        return n
+        with db.connection() as conn, conn.cursor() as cur:  # in batches, as in mufap_debt_prices
+            cur.executemany(
+                """
+                INSERT INTO securities (code, security_type, name, rating_category,
+                                        first_seen, last_seen, updated_at)
+                VALUES (%s,%s,%s,%s,%s,%s, now())
+                ON CONFLICT (code) DO UPDATE SET
+                    security_type=EXCLUDED.security_type,
+                    name=COALESCE(EXCLUDED.name, securities.name),
+                    rating_category=COALESCE(EXCLUDED.rating_category, securities.rating_category),
+                    first_seen=LEAST(securities.first_seen, EXCLUDED.first_seen),
+                    last_seen=GREATEST(securities.last_seen, EXCLUDED.last_seen),
+                    updated_at=now()
+                WHERE (securities.security_type, securities.name, securities.rating_category,
+                       securities.first_seen, securities.last_seen)
+                      IS DISTINCT FROM (EXCLUDED.security_type, COALESCE(EXCLUDED.name, securities.name),
+                                        COALESCE(EXCLUDED.rating_category, securities.rating_category),
+                                        LEAST(securities.first_seen, EXCLUDED.first_seen),
+                                        GREATEST(securities.last_seen, EXCLUDED.last_seen))
+                """,
+                [(r.code, SECURITY_TYPE, r.name, r.rating_category, obs_date, obs_date) for obs_date, r in pairs])
+            cur.executemany(
+                """
+                INSERT INTO security_prices (code, obs_date, price, traded_status, revised_at)
+                VALUES (%s,%s,%s,%s, now())
+                ON CONFLICT (code, obs_date) DO UPDATE SET
+                    price=EXCLUDED.price, traded_status=EXCLUDED.traded_status,
+                    revised_at=now()
+                WHERE (security_prices.price, security_prices.traded_status)
+                      IS DISTINCT FROM (EXCLUDED.price, EXCLUDED.traded_status)
+                """,
+                [(r.code, obs_date, r.price, r.traded_status) for obs_date, r in pairs])
+        return len(pairs)

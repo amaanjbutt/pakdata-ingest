@@ -35,6 +35,7 @@ from datetime import datetime
 import httpx
 
 from app.config import settings
+from ingestion.easydata_sections import fix_label
 from ingestion.easydata_units import scaled_unit
 from ingestion.quota import QuotaCounter
 
@@ -409,7 +410,8 @@ def parse_dataset_meta(text: str, dataset_code: str) -> list[dict]:
                 "easydata_key": series_code,
                 "id": series_id,
                 "module": "economic",
-                "name": compose_name(leaf, dataset_label),
+                # SBP's own label can be wrong: the registry holds what its printed table says
+                "name": fix_label(series_code, dataset_code, compose_name(leaf, dataset_label)),
                 "description": compose_description(row[c_desc], leaf, dataset_label),
                 "reference_dataset": clean_dataset_label(dataset_label),
                 # EasyData names the currency, not the scale: verified datasets carry SBP's scale

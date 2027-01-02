@@ -84,6 +84,8 @@ def unit_for(name: str) -> str:
     n = name.lower()
     if "dozen" in n:
         return "pkr_per_dozen"
+    if re.search(r"100\s*p(?:cs|ieces)", n):      # five citrus fruits; a price per 100 kg until January 2027
+        return "pkr_per_100_pieces"
     return "pkr_per_100kg"
 
 

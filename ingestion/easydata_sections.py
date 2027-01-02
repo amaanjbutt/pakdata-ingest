@@ -17,7 +17,9 @@ down as code ranges, read off SBP's tables on sbp.org.pk (2026-11-28):
 `scripts/disambiguate_series_names.py` uses `section_qualifier` for series whose names still
 collide after frequency, years, table, unit and SBP's own series name — before it falls back to
 SBP's series code. `fix_label` corrects the few SBP labels that are plainly wrong (the value
-matches a different line of SBP's own table); SBP's raw label stays in the series description.
+matches a different line of SBP's own table, or its printed table words the line differently), both
+where a name is composed (`discover_easydata.parse_dataset_meta`) and after a names swap; SBP's raw
+label stays in the series description or in `easydata_series_names`.
 """
 from __future__ import annotations
 
@@ -119,6 +121,16 @@ LABEL_FIXES: dict[str, tuple[str, str]] = {
     "TS_GP_ED_EDSEC_Q.STO00330": ("Short-term Banks", "Long-term Banks"),
 }
 
+# SBP labels that are wrong all through one table: dataset code -> [(SBP's words, the words it prints)]
+TABLE_LABEL_FIXES: dict[str, list[tuple[str, str]]] = {
+    # Loans to the textile sector: SBP's API itself says "Preparation and spinning of textile Fixed
+    # Investments_Synthetic Fixed Investmentbre" (an "FI" spelled out inside words; its raw names read
+    # 2027-01-02). Its printed table says "Preparation and spinning of textile fibres" and "Synthetic fibre"
+    # (Development_Finance_Institutions13_june_2025.pdf, 9.13). "under Fixed Investment" is the real category.
+    "TS_GP_BAM_LTTS_HY": [("textile Fixed Investments", "textile fibres"),
+                          ("Synthetic Fixed Investmentbre", "Synthetic fibre")],
+}
+
 # Tables whose labels carry footnote numbers glued to the last word ("PSEs non-guaranteed debt1")
 FOOTNOTED = {"TS_GP_ED_PKEDLSER_Q"}
 _FOOTNOTE = re.compile(r"(?<=[a-z'])[1-9](?=$| —| ·| \()")
@@ -157,6 +169,8 @@ def fix_label(easydata_key: str, dataset_code: str | None, name: str) -> str:
     fix = LABEL_FIXES.get(easydata_key)
     if fix and fix[0] in name:
         name = name.replace(fix[0], fix[1], 1)
+    for wrong, right in TABLE_LABEL_FIXES.get(dataset_code or "", ()):
+        name = name.replace(wrong, right)
     if dataset_code in FOOTNOTED:
         name = _FOOTNOTE.sub("", name)
     return name

@@ -446,11 +446,17 @@ def _write_source_values(job, sid: str, src: dict[date, float | None], stats: Co
 
 _ALERTS: list[str] = []
 
+# This many failed fetches in a row mean SBP's API is down, not that a few series are bad: a normal night has none
+# or a handful, apart from each other. On the four nights of the outage of 24 to 27 December 2026 every one of the
+# 650 or so fetches failed and the run still ended green.
+MAX_FAILED_IN_A_ROW = 20
+
 
 def reconcile_easydata(budget: int = 500, include_all: bool = False, commit: bool = False,
                        deadline_s: int = 50 * 60, apply: bool = False) -> Counter:
     """Pull each candidate series' full history from EasyData and compare every point; with
-    `apply`, write SBP's current figure where ours differs or is missing."""
+    `apply`, write SBP's current figure where ours differs or is missing. Stops and fails the run after
+    MAX_FAILED_IN_A_ROW failed fetches in a row, and fails it when no series could be fetched at all."""
     from app import db
     from ingestion.easydata_config import load_series, merged_members
     from ingestion.jobs.easydata_sync import EasyDataSyncJob, QuotaExhausted
@@ -465,6 +471,8 @@ def reconcile_easydata(budget: int = 500, include_all: bool = False, commit: boo
     configured = {s.id: s for s in load_series()}
     members = merged_members()
     stats: Counter = Counter()
+    fetched = failed_in_a_row = 0
+    last_error = ""
     t_end = time.time() + deadline_s
     for c in _candidates(budget, include_all):
         sid = c["series_id"]
@@ -477,17 +485,24 @@ def reconcile_easydata(budget: int = 500, include_all: bool = False, commit: boo
             break
         try:
             src = _fetch_easydata(job, quota, key, configured[sid].frequency)
-        except QuotaExhausted:
+        except QuotaExhausted as exc:
             stats["stopped_quota"] += 1
+            last_error = job.redact(str(exc))[:300]
             break
-        except Exception as exc:  # noqa: BLE001 — one bad series never stops the audit
+        except Exception as exc:  # noqa: BLE001 — one bad series never stops the audit, a run of them does
             stats["fetch_error"] += 1
+            failed_in_a_row += 1
+            last_error = job.redact(str(exc))[:300]
             if commit:
                 db.execute(
                     """INSERT INTO dq_series_checks (series_id, method, checked_at, error) VALUES (%s,'easydata',now(),%s)
                        ON CONFLICT (series_id, method) DO UPDATE SET checked_at=now(), error=EXCLUDED.error""",
-                    (sid, job.redact(str(exc))[:300]))
+                    (sid, last_error))
+            if failed_in_a_row == MAX_FAILED_IN_A_ROW:
+                break
             continue
+        fetched += 1
+        failed_in_a_row = 0
         if commit and apply:
             _write_source_values(job, sid, src, stats)  # the series' own SBP key only
         try:
@@ -505,6 +520,12 @@ def reconcile_easydata(budget: int = 500, include_all: bool = False, commit: boo
     print(dict(stats))
     if not commit:
         print("dry run — re-run with --commit to store results")
+    # Last, so that what was read before the source went away is kept.
+    if failed_in_a_row == MAX_FAILED_IN_A_ROW:
+        raise SystemExit(f"EasyData is not answering: {failed_in_a_row} fetches in a row failed after {fetched} good "
+                         f"ones, the rest was not asked for. Last error: {last_error}")
+    if last_error and not fetched:
+        raise SystemExit(f"not one series could be fetched from EasyData. Last error: {last_error}")
     return stats
 
 

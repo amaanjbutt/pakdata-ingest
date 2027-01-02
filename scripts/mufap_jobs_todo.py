@@ -3,7 +3,9 @@
 Used by mufap.yml after a runner gets a good IP and opens the DB tunnel. A job is
 done for the slot once it has a `success` / `no_new_data` run in the last
 WINDOW_MINUTES; a `failed` (403) or `partial` run leaves it on the list, so a
-later attempt in the same dispatch retries just that job.
+later attempt in the same dispatch retries just that job. Not a file job's
+`partial` run: it got its files and could not read one of them, which the next
+runner can't either, and up to 30 runners would ask MUFAP for all of them again.
 
 With a bundle dir, a page-backed job runs only if its page was bundled. MUFAP often
 lets a runner fetch tab=1 and then 403s the rest; a job whose page is missing would
@@ -49,10 +51,10 @@ def _done_this_slot() -> set[str]:
     from app import db
 
     rows = db.query(
-        "SELECT DISTINCT job_name FROM ingestion_runs "
-        "WHERE job_name = ANY(%(jobs)s) AND status IN ('success', 'no_new_data') "
+        "SELECT DISTINCT job_name FROM ingestion_runs WHERE job_name = ANY(%(jobs)s) "
+        "AND (status IN ('success', 'no_new_data') OR (status = 'partial' AND job_name = ANY(%(file_jobs)s))) "
         "AND started_at > now() - make_interval(mins => %(mins)s)",
-        {"jobs": DAILY_JOBS, "mins": WINDOW_MINUTES},
+        {"jobs": DAILY_JOBS, "file_jobs": [j for j in DAILY_JOBS if j not in required_pages()], "mins": WINDOW_MINUTES},
     )
     return {r["job_name"] for r in rows}
 

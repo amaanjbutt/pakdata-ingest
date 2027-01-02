@@ -48,17 +48,19 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from app import db
-from ingestion.framework import FetchedFile, IngestionJob
+from ingestion.framework import FetchedFile
 from ingestion.jobs.mufap_pkrv import daily_files, file_text
+from ingestion.listed_files import WINDOW_DAYS, ListedFile, ListedFilesJob
 
 LIST_URL = "https://www.mufap.com.pk/WebRegulations/GetSecpFileById"
 TAB_ID = 46
-INCREMENTAL_FILES = 5
+INCREMENTAL_FILES = 5  # of each kind, read on every run; older days only when we don't hold them (listed_files)
 
 # Title prefixes to walk. PKRV is included because some legacy sukuk pricing was
 # published under PKRV-titled files; pure curve files are skipped by the
 # content dispatcher.
 _SOURCES = ["PKFRV", "PKISRV", "PKRV"]
+_PRICED_IN = {"pib_floating": "PKFRV", "gis_sukuk": "PKISRV"}
 
 _MATURITY_FORMATS = ("%d-%b-%y", "%d-%b-%Y", "%d/%m/%Y", "%Y-%m-%d")
 # Current scheme: GOPIS-<issue no>-<dd-mm-yyyy maturity>
@@ -357,7 +359,7 @@ def parse_debt_csv(text: str) -> list[PriceRow]:
     return []
 
 
-class MufapDebtPricesJob(IngestionJob):
+class MufapDebtPricesJob(ListedFilesJob):
     name = "mufap_debt_prices"
     source = "MUFAP"
 
@@ -368,23 +370,17 @@ class MufapDebtPricesJob(IngestionJob):
 
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         items = json.loads(self._post_json(LIST_URL, {"fk_HeaderSubMenuTabId": TAB_ID}))["data"]
-        out: list[FetchedFile] = []
-        errors: list[Exception] = []
-        for prefix in _SOURCES:
-            files = daily_files(items, prefix)
-            if not backfill:
-                files = files[:INCREMENTAL_FILES]
-            for d, url in sorted(files, key=lambda f: f[0]):  # oldest day first: a bond's newest SBP code is kept
-                try:
-                    content = self.http_get(url)
-                except Exception as exc:  # noqa: BLE001 — one day's file must not cost the others
-                    errors.append(exc)
-                    continue
-                out.append(FetchedFile(filename=f"{prefix}{d:%d%m%Y}.csv",
-                                       content=content, when=d))
-        if errors and not out:  # blocked or down, not "no new data"
-            raise errors[0]
-        return out
+        files = [ListedFile(prefix, d, url, f"{prefix}{d:%d%m%Y}.csv")
+                 for prefix in _SOURCES for d, url in daily_files(items, prefix)]
+        return self.fetch_listed(files, INCREMENTAL_FILES, backfill)
+
+    def held_days(self, since: date) -> set[tuple[str, date]]:
+        held = {(_PRICED_IN[r["security_type"]], r["obs_date"]) for r in db.query(
+            "SELECT DISTINCT s.security_type, p.obs_date FROM security_prices p JOIN securities s USING (code) "
+            "WHERE p.obs_date >= %(since)s AND s.security_type = ANY(%(types)s)",
+            {"since": since, "types": list(_PRICED_IN)})}
+        # a PKRV file is the curve, which mufap_pkrv reads: a day of it without prices is no gap
+        return held | {("PKRV", since + timedelta(days=n)) for n in range(WINDOW_DAYS + 1)}
 
     def parse(self, f: FetchedFile):
         """Returns (obs_date, PriceRow) pairs - this job writes dedicated
@@ -399,47 +395,43 @@ class MufapDebtPricesJob(IngestionJob):
         pairs = [r for r, _ in validated]
         if not pairs:
             return 0
-        n = 0
-        with db.connection() as conn:
-            with conn.cursor() as cur:
-                for obs_date, r in pairs:
-                    cur.execute(
-                        """
-                        INSERT INTO securities (code, security_type, sbp_code,
-                                                rate_type, maturity_date,
-                                                first_seen, last_seen, updated_at)
-                        VALUES (%s,%s,%s,%s,%s,%s,%s, now())
-                        ON CONFLICT (code) DO UPDATE SET
-                            security_type=EXCLUDED.security_type,
-                            sbp_code=COALESCE(EXCLUDED.sbp_code, securities.sbp_code),
-                            rate_type=COALESCE(EXCLUDED.rate_type, securities.rate_type),
-                            maturity_date=COALESCE(EXCLUDED.maturity_date,
-                                                   securities.maturity_date),
-                            first_seen=LEAST(securities.first_seen, EXCLUDED.first_seen),
-                            last_seen=GREATEST(securities.last_seen, EXCLUDED.last_seen),
-                            updated_at=now()
-                        WHERE (securities.security_type, securities.sbp_code, securities.rate_type,
-                               securities.maturity_date, securities.first_seen, securities.last_seen)
-                              IS DISTINCT FROM (EXCLUDED.security_type, COALESCE(EXCLUDED.sbp_code, securities.sbp_code),
-                                                COALESCE(EXCLUDED.rate_type, securities.rate_type),
-                                                COALESCE(EXCLUDED.maturity_date, securities.maturity_date),
-                                                LEAST(securities.first_seen, EXCLUDED.first_seen),
-                                                GREATEST(securities.last_seen, EXCLUDED.last_seen))
-                        """,
-                        (r.code, r.security_type, r.sbp_code, r.rate_type,
-                         r.maturity_date, obs_date, obs_date),
-                    )
-                    cur.execute(
-                        """
-                        INSERT INTO security_prices (code, obs_date, price, net_change, revised_at)
-                        VALUES (%s,%s,%s,%s, now())
-                        ON CONFLICT (code, obs_date) DO UPDATE SET
-                            price=EXCLUDED.price, net_change=EXCLUDED.net_change,
-                            revised_at=now()
-                        WHERE (security_prices.price, security_prices.net_change)
-                              IS DISTINCT FROM (EXCLUDED.price, EXCLUDED.net_change)
-                        """,
-                        (r.code, obs_date, r.price, r.net_change),
-                    )
-                    n += 1
-        return n
+        # executemany sends the rows in batches: one round trip each over the runner's tunnel took up to 168 of the
+        # 300 seconds the job has, before it also caught up on older days
+        with db.connection() as conn, conn.cursor() as cur:
+            cur.executemany(
+                """
+                INSERT INTO securities (code, security_type, sbp_code,
+                                        rate_type, maturity_date,
+                                        first_seen, last_seen, updated_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s, now())
+                ON CONFLICT (code) DO UPDATE SET
+                    security_type=EXCLUDED.security_type,
+                    sbp_code=COALESCE(EXCLUDED.sbp_code, securities.sbp_code),
+                    rate_type=COALESCE(EXCLUDED.rate_type, securities.rate_type),
+                    maturity_date=COALESCE(EXCLUDED.maturity_date,
+                                           securities.maturity_date),
+                    first_seen=LEAST(securities.first_seen, EXCLUDED.first_seen),
+                    last_seen=GREATEST(securities.last_seen, EXCLUDED.last_seen),
+                    updated_at=now()
+                WHERE (securities.security_type, securities.sbp_code, securities.rate_type,
+                       securities.maturity_date, securities.first_seen, securities.last_seen)
+                      IS DISTINCT FROM (EXCLUDED.security_type, COALESCE(EXCLUDED.sbp_code, securities.sbp_code),
+                                        COALESCE(EXCLUDED.rate_type, securities.rate_type),
+                                        COALESCE(EXCLUDED.maturity_date, securities.maturity_date),
+                                        LEAST(securities.first_seen, EXCLUDED.first_seen),
+                                        GREATEST(securities.last_seen, EXCLUDED.last_seen))
+                """,
+                [(r.code, r.security_type, r.sbp_code, r.rate_type, r.maturity_date, obs_date, obs_date)
+                 for obs_date, r in pairs])
+            cur.executemany(
+                """
+                INSERT INTO security_prices (code, obs_date, price, net_change, revised_at)
+                VALUES (%s,%s,%s,%s, now())
+                ON CONFLICT (code, obs_date) DO UPDATE SET
+                    price=EXCLUDED.price, net_change=EXCLUDED.net_change,
+                    revised_at=now()
+                WHERE (security_prices.price, security_prices.net_change)
+                      IS DISTINCT FROM (EXCLUDED.price, EXCLUDED.net_change)
+                """,
+                [(r.code, obs_date, r.price, r.net_change) for obs_date, r in pairs])
+        return len(pairs)

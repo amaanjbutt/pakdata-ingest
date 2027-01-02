@@ -32,12 +32,14 @@ import json
 import re
 from datetime import date, datetime, timedelta, timezone
 
-from ingestion.framework import FetchedFile, IngestionJob, Record
+from app import db
+from ingestion.framework import FetchedFile, Record
+from ingestion.listed_files import ListedFile, ListedFilesJob
 
 LIST_URL = "https://www.mufap.com.pk/WebRegulations/GetSecpFileById"
 FILE_BASE = "https://www.mufap.com.pk"
 PKRV_TAB_ID = 46
-INCREMENTAL_FILES = 5  # most recent N daily files on an incremental run
+INCREMENTAL_FILES = 5  # of each curve, read on every run; older days only when we don't hold them (listed_files)
 
 # Canonical PKRV tenor order (mirrors the CSV rows).
 TENORS = ["1w", "2w", "1m", "2m", "3m", "4m", "6m", "9m", "1y", "2y", "3y",
@@ -51,6 +53,12 @@ PKISRV_TENORS = ["1m", "3m", "6m", "9m", "1y"]
 _AVERAGE = ("fmap", "avg", "average", "avg rate")
 _DAY_BUCKETS = {"0-7": "1w", "8-15": "2w", "16-30": "1m", "31-60": "2m", "61-90": "3m",
                 "91-120": "4m", "121-180": "6m", "181-270": "9m", "271-365": "1y"}
+
+
+def listed_on(item: dict) -> date | None:
+    """The Pakistani day MUFAP's list gives a file ("/Date(1794423600000)/"). Pure."""
+    ms = re.search(r"\d+", str(item.get("Date", "")))
+    return (datetime.fromtimestamp(int(ms.group()) / 1000, timezone.utc) + timedelta(hours=5)).date() if ms else None
 
 
 def daily_files(items: list[dict], prefix: str) -> list[tuple[date, str]]:
@@ -68,10 +76,9 @@ def daily_files(items: list[dict], prefix: str) -> list[tuple[date, str]]:
         except ValueError:
             continue
         named = re.search(rf"/{prefix}(\d{{8}})", path)
-        listed = re.search(r"\d+", str(item.get("Date", "")))
+        listed = listed_on(item)
         if named and listed and named.group(1) != m.group(1):
-            pkt = (datetime.fromtimestamp(int(listed.group()) / 1000, timezone.utc) + timedelta(hours=5)).date()
-            day = pkt if f"{pkt:%d%m%Y}" == named.group(1) else day
+            day = listed if f"{listed:%d%m%Y}" == named.group(1) else day
         out.append((day, int(item.get("PkId") or 0), FILE_BASE + path))
     return [(d, url) for d, _, url in sorted(out, key=lambda t: (-t[0].toordinal(), t[1]))]
 
@@ -215,7 +222,7 @@ _CURVES = [
 ]
 
 
-class MufapPkrvJob(IngestionJob):
+class MufapPkrvJob(ListedFilesJob):
     name = "mufap_pkrv"
     source = "MUFAP"
 
@@ -230,22 +237,15 @@ class MufapPkrvJob(IngestionJob):
 
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         items = self._all_files()
-        out: list[FetchedFile] = []
-        errors: list[Exception] = []
-        for prefix, _sp, _parser in _CURVES:
-            files = daily_files(items, prefix)
-            if not backfill:
-                files = files[:INCREMENTAL_FILES]
-            for d, url in files:
-                try:
-                    content = self.http_get(url)
-                except Exception as exc:  # noqa: BLE001 — one day's file must not cost the others
-                    errors.append(exc)
-                    continue
-                out.append(FetchedFile(filename=f"{prefix}{d:%d%m%Y}.csv", content=content, when=d))
-        if errors and not out:  # blocked or down, not "no new data"
-            raise errors[0]
-        return out
+        files = [ListedFile(prefix, d, url, f"{prefix}{d:%d%m%Y}.csv")
+                 for prefix, _sp, _parser in _CURVES for d, url in daily_files(items, prefix)]
+        return self.fetch_listed(files, INCREMENTAL_FILES, backfill)
+
+    def held_days(self, since: date) -> set[tuple[str, date]]:
+        kinds = {f"rates.{sp}.{t}": prefix for prefix, sp, _parser in _CURVES for t in TENORS}
+        return {(kinds[r["series_id"]], r["obs_date"]) for r in db.query(
+            "SELECT series_id, obs_date FROM observations WHERE series_id = ANY(%(ids)s) AND obs_date >= %(since)s",
+            {"ids": list(kinds), "since": since})}
 
     def parse(self, f: FetchedFile) -> list[Record]:
         text = file_text(f.content)
