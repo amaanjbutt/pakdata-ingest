@@ -48,8 +48,6 @@ for _d in DISCOS:
     object.__setattr__(_d, "slug", re.sub(r"[^a-z0-9]+", "-", _d.code.lower()).strip("-"))
 
 BY_CODE = {d.code: d for d in DISCOS}
-BY_SLUG = {d.slug: d for d in DISCOS}
-EX_WAPDA = [d.code for d in DISCOS if d.code != "K-Electric"]
 
 
 def _key(s: str) -> str:

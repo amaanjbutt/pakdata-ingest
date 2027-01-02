@@ -441,7 +441,7 @@ class EasyDataSyncJob(IngestionJob):
                 if penalize:
                     # 429: retire the key for the hour. 401: the key is expired/invalid —
                     # retire it for the rest of the run (30 days) and keep going on the others.
-                    penalize(30 * 86400.0 if unauthorized else 3600.0)
+                    penalize(_RETIRE_SECONDS if unauthorized else 3600.0)
                 if not quota.allow():  # no other key has budget -> stop cleanly
                     raise QuotaExhausted(self.redact(str(exc))) from exc
         raise QuotaExhausted(self.redact(str(last_exc)) if last_exc else "quota exhausted")

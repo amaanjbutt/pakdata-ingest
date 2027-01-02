@@ -321,6 +321,8 @@ class AmisPricesJob(IngestionJob):
                         rows.append({**r, "obs_date": when or d})
             upsert_reference(markets, {i: (n, cats.get(i)) for i, n in names.items()})
             n = upsert_prices(rows)
+            if failures and not rows:  # down or blocked, not "no new data" (a one-off is left to the next run)
+                raise ConnectionError(f"AMIS gave no prices: {failures} market-day fetches failed")
             status = "success" if rows else "no_new_data"
             if failures and failures >= len(todo) * len(days) // 2:
                 status = "partial"
@@ -328,6 +330,7 @@ class AmisPricesJob(IngestionJob):
             return {"status": status, "rows": n, "markets": len(todo), "fetched_rows": len(rows), "failures": failures}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc)[:500], None)
+            self.alert_failure(run_id, exc, str(exc)[:500])
             raise
 
 

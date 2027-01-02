@@ -86,6 +86,7 @@ class CostOfLivingJob(IngestionJob):
             return {"status": "success", "rows": total, "cities": len(indices)}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc), None)
+            self.alert_failure(run_id, exc, str(exc))
             raise
 
     def _ensure_series(self, sid: str, city: str, base, basket_n: int) -> None:

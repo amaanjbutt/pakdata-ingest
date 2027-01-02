@@ -51,7 +51,7 @@ _RATE = re.compile(r"^(?:\d{1,3}(?:\.\d+)?%?|Nil|Free|Exempt)[,;]?$", re.I)
 _SERIAL = re.compile(r"^\d{1,3}[A-Z]?\.?$")
 _SUB = re.compile(r"^(?:\(?[A-Za-z]\)|\(?\d{1,3}\)\.?|\(\d{1,3}\)\.?|\([ivxlc]{1,6}\)|[ivx]{1,4}\))", re.I)
 _GROUP = re.compile(r"^\(?(?![ivxIVX][).])[A-Za-z]\)\.?")   # a lettered sub-item, not a roman (i)/(v)/(x)
-_PART = re.compile(r"^Part[\s-]*([IVX]+(?:\s*\([A-Z]\))?)\b", re.I)
+_PART = re.compile(r"^Part[\s-]*([IVX]+(?:\s*\([A-Z]\)|\b))", re.I)
 
 
 @dataclass
@@ -277,6 +277,8 @@ class FbrCustomsConcessionsJob(IngestionJob):
     def parse(self, f: FetchedFile):
         fy, url = f.filename.split("|", 1)
         rows, _ = parse_pdf(f.content, int(fy), url)
+        if not rows:
+            raise ValueError(f"FY{fiscal_year(int(fy))}: no concession rows parsed")
         return rows
 
     def validate(self, records):

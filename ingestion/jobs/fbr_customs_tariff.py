@@ -75,16 +75,9 @@ EDITIONS: dict[int, list[str]] = {
 # Duty components (customs_tariff_duties.component). Trade-agreement rates are `fta:<agreement>`
 # with FBR's own label ("fta:CN_FTA", "fta:SAFTA_NLDC[13]", "fta:LK_FTA (Concession %)" — a
 # label saying "Concession %" is a margin of preference off the CD rate, not a rate).
-COMPONENTS = {
-    "cd": "Customs duty",
-    "rd_acd": "Regulatory duty / additional customs duty / anti-dumping duty",
-    "st": "Sales tax",
-    "fed": "Federal excise duty",
-    "wht": "Withholding income tax",
-    "concession": "Concessions and exemptions (SRO references)",
-    "rd": "Regulatory duty (the year's RD SRO; fbr_regulatory_duty)",
-    "acd": "Additional customs duty (the year's ACD SRO; fbr_additional_customs_duty)",
-}
+# The others: cd = customs duty; rd_acd = regulatory / additional customs / anti-dumping duty; st = sales tax;
+# fed = federal excise duty; wht = withholding income tax; concession = concessions and exemptions (SRO
+# references); rd and acd = the year's own RD and ACD SROs (fbr_regulatory_duty, fbr_additional_customs_duty).
 
 CODE = re.compile(r"^\d{4}\.\d{4}$")
 HEADING = re.compile(r"^\d{2}\.\d{2}$")
@@ -556,6 +549,8 @@ class FbrCustomsTariffJob(IngestionJob):
     def parse(self, f: FetchedFile):
         fy, i, url = f.filename.split("|", 2)
         rows = parse_file(url, f.content, int(fy), url)
+        if not rows:
+            raise ValueError(f"FY{fiscal_year(int(fy))}: no tariff lines parsed from {url}")
         for r in rows:
             r.part = int(i)
         return rows

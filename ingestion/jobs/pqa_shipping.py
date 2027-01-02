@@ -71,7 +71,8 @@ log = logging.getLogger("pakdata.ingest")
 
 ALBUM_URL = "https://www.pqa.gov.pk/en/documents/album/daily-shipping-and-cargo-handling-reports"
 SOURCE_URL = ALBUM_URL
-LATEST_N = 5          # a daily run re-reads the newest few statements (PQA sometimes re-uploads a day)
+LATEST_N = 5          # a daily run re-reads the newest few statements (PQA sometimes re-uploads a day), and
+                      # one more that is only there for `chain`: the day before the oldest
 BACKFILL_PAUSE_S = 1.0
 PORT = "PQA"
 
@@ -894,6 +895,7 @@ def last_page(page: str) -> int:
 class PqaShippingJob(PortCallsMixin, IngestionJob):
     name = "pqa_shipping"
     source = "PQA"
+    _base: str | None = None      # the statement read only for `chain`: its rows are not written
 
     def _page(self, url: str) -> str:
         """An album page; PQA's server stalls now and then (a 30 s timeout ended the first full backfill on
@@ -926,7 +928,8 @@ class PqaShippingJob(PortCallsMixin, IngestionJob):
                     links.append(item["url"])
                     wayback[item["url"]] = item["wayback"]
         else:
-            links = links[:LATEST_N]
+            links = links[:LATEST_N + 1]
+            self._base = links[LATEST_N].rsplit("/", 1)[-1] if len(links) > LATEST_N else None
         out: list[FetchedFile] = []
         errors: list[Exception] = []
         for i, url in enumerate(reversed(links)):  # oldest first: the newest re-upload of a day wins
@@ -960,4 +963,6 @@ class PqaShippingJob(PortCallsMixin, IngestionJob):
                              f"{seen[st.day]}: another day's figures under a stale date")
         seen.setdefault(st.day, total)
         chain(st, self.__dict__.setdefault("_days", {}))
+        if f.filename == self._base:
+            return []
         return st.rows + to_records(st)

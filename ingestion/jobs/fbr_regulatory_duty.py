@@ -353,6 +353,8 @@ class FbrRegulatoryDutyJob(IngestionJob):
             if entries is None:
                 entries = parse_pages(list(pdf_words(f.content)))
         rows = expand(entries, codes)
+        if not rows:
+            raise ValueError(f"FY{fiscal_year(fy)}: no RD codes parsed")
         return [RdRow(fy, c, e.rate_pct, e.rate_text, f"SRO {e.sro or SROS[fy][0]}") for c, e in sorted(rows.items())]
 
     def validate(self, records):

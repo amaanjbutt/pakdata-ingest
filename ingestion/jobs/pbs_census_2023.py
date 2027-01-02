@@ -16,8 +16,8 @@ Table 12 — literacy rate (age 10+) and out-of-school children (age 5-16), by s
 rural / urban; read by column position because the PDF splits each number's first digit off.
 
 Geography dims: `province`, `district` (absent on province rows), `subdistrict` + `unit_type`
-(tehsil, taluka, sub-division, sub-tehsil — Balochistan nests sub-tehsils inside tehsils, so
-don't sum sub-district rows), `locality` (total | rural | urban), `sex` where it applies.
+(tehsil, taluka, sub-division, sub-tehsil; Balochistan's sub-tehsils stand beside its tehsils, so a
+district is the sum of all its sub-district rows), `locality` (total | rural | urban), `sex` where it applies.
 Dated 2023-12-31 (enumeration ran March-May 2023). PBS blocks the VPS, so this runs from a
 workstation (`scripts/dq_fetch_parse.py job pbs_census_2023`); the census doesn't change.
 """

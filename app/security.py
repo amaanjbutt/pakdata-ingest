@@ -167,7 +167,6 @@ class PlanLimits:
     table_rows: int | None = 24        # rows of a series table on the website
     web_years: int | None = None       # years on website charts and in downloads; None = every year
     web_min_points: int | None = None  # a sparse series shows at least its newest this many dates
-    allow_pro: bool = True             # every tier reaches every dataset (kept for compatibility)
 
 
 def limits_for(tier: str, user_id: str | None = None) -> PlanLimits:
@@ -670,7 +669,7 @@ def enforce_tier(caller: Caller, series_row: dict) -> None:
         ent.require(caller.tier, mod, user_id=caller.user_id)
 
 
-def require_vintages(caller: Caller, what: str = "revision vintages") -> None:
+def require_vintages(caller: Caller) -> None:
     """?vintage=, /revisions and downloads as of a past date (the `vintages` switch)."""
     require_feature(caller, "vintages")
 

@@ -231,6 +231,7 @@ class MufapPkrvJob(IngestionJob):
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         items = self._all_files()
         out: list[FetchedFile] = []
+        errors: list[Exception] = []
         for prefix, _sp, _parser in _CURVES:
             files = daily_files(items, prefix)
             if not backfill:
@@ -238,9 +239,12 @@ class MufapPkrvJob(IngestionJob):
             for d, url in files:
                 try:
                     content = self.http_get(url)
-                except Exception:
+                except Exception as exc:  # noqa: BLE001 — one day's file must not cost the others
+                    errors.append(exc)
                     continue
                 out.append(FetchedFile(filename=f"{prefix}{d:%d%m%Y}.csv", content=content, when=d))
+        if errors and not out:  # blocked or down, not "no new data"
+            raise errors[0]
         return out
 
     def parse(self, f: FetchedFile) -> list[Record]:

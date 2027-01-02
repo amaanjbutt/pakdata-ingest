@@ -29,7 +29,6 @@ from app import brand, db
 
 log = logging.getLogger(__name__)
 
-UNLIMITED = -1
 KINDS = ("switch", "daily", "monthly", "per_minute", "ceiling")
 MODES = ("off", "observe", "enforce")
 VERSION_KEY = "plan:version"
@@ -536,7 +535,7 @@ def count_rows(payload: Any, depth: int = 0) -> int:
         if not payload:
             return 0
         if all(not isinstance(x, (dict, list)) for x in payload):
-            return len(payload) if depth > 0 else len(payload)
+            return len(payload)
         n = 0
         for x in payload:
             if isinstance(x, dict):

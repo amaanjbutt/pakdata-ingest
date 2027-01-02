@@ -220,15 +220,19 @@ class PbsCpiGroupsJob(IngestionJob):
 
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         out: list[FetchedFile] = []
+        errors: list[Exception] = []
         self._file_last: dict[str, date] = {}
         for area, url in _SOURCES:
             try:
                 content = self.http_get(url)
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 — one area's file must not cost the other
+                errors.append(exc)
                 continue
             out.append(FetchedFile(filename=f"cpi_groups_{area}.pdf",
                                    content=content, when=date.today()))
             self._file_last[area] = max(r.obs_date for r in parse_cpi_groups_pdf(content, area=area))
+        if errors and not out:  # blocked or down, not "no new data"
+            raise errors[0]
         # Months the cumulative files haven't reached yet: from the monthly reviews.
         if self._file_last:
             oldest = min(self._file_last.values())

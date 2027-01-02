@@ -174,6 +174,8 @@ class PbsExternalTradeJob(IngestionJob):
 
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         files = self._list_files()
+        if not files:  # the page always links about a year of workbooks
+            raise ValueError("no export or import workbooks linked on PBS's external trade page")
         if not backfill:
             # newest file per flow
             newest: dict[str, tuple[str, date, str]] = {}
@@ -181,15 +183,20 @@ class PbsExternalTradeJob(IngestionJob):
                 newest.setdefault(f, (f, d, u))
             files = list(newest.values())
         out: list[FetchedFile] = []
-        for flow, d, url in files:
+        errors: list[Exception] = []
+        for flow, d, url in reversed(files):  # oldest first: a month's revised figures (the next file) are kept
             try:
                 content = self.http_get(url)
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 — one workbook must not cost the others
+                errors.append(exc)
                 continue
-            if content[:2] != b"PK":  # xlsx is a zip
+            if content[:2] != b"PK":  # xlsx is a zip; PBS answers a missing file with an HTML page
+                errors.append(ValueError(f"{url} is not a workbook ({len(content)} bytes)"))
                 continue
             out.append(FetchedFile(filename=f"{flow}_{d:%Y-%m}.xlsx",
                                    content=content, when=d))
+        if errors and not out:  # blocked or down, not "no new data"
+            raise errors[0]
         return out
 
     def parse(self, f: FetchedFile):
@@ -201,7 +208,7 @@ class PbsExternalTradeJob(IngestionJob):
         return [(r, False) for r in records]
 
     def upsert(self, validated) -> int:
-        rows = [r for r, _ in validated]
+        rows = list({(r.flow, r.commodity, r.obs_date): r for r, _ in validated}.values())  # one write per point
         if not rows:
             return 0
         n = 0
@@ -210,7 +217,7 @@ class PbsExternalTradeJob(IngestionJob):
                 for r in rows:
                     cur.execute(
                         """
-                        INSERT INTO trade_flows (flow, commodity, obs_date, commodity_group,
+                        INSERT INTO trade_flows AS t (flow, commodity, obs_date, commodity_group,
                                                  unit, quantity, value_pkr_mn, value_usd_th,
                                                  revised_at)
                         VALUES (%s,%s,%s,%s,%s,%s,%s,%s, now())
@@ -218,6 +225,9 @@ class PbsExternalTradeJob(IngestionJob):
                             commodity_group=EXCLUDED.commodity_group, unit=EXCLUDED.unit,
                             quantity=EXCLUDED.quantity, value_pkr_mn=EXCLUDED.value_pkr_mn,
                             value_usd_th=EXCLUDED.value_usd_th, revised_at=now()
+                        WHERE (t.commodity_group, t.unit, t.quantity, t.value_pkr_mn, t.value_usd_th)
+                              IS DISTINCT FROM (EXCLUDED.commodity_group, EXCLUDED.unit, EXCLUDED.quantity,
+                                                EXCLUDED.value_pkr_mn, EXCLUDED.value_usd_th)
                         """,
                         (r.flow, r.commodity, r.obs_date, r.commodity_group, r.unit,
                          r.quantity, r.value_pkr_mn, r.value_usd_th),

@@ -203,9 +203,6 @@ CHAPTER_ABBREV = {
     **{ch: {"chl": "chilled", "lvr": "livers", "fre": "fresh"} for ch in ("03", "02", "04", "07", "08")},
 }
 
-# all-caps acronyms kept as they are
-_KEEP_UPPER = {v for v in ABBREV.values() if v.isupper()} | {"PCT", "HS", "SITC", "PVC", "LED", "LCD"}
-
 _TOKEN = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
 
 
@@ -238,12 +235,6 @@ def expand(text: str, chapter: str = "") -> str:
 
 def sentence_case(text: str) -> str:
     return text[:1].upper() + text[1:] if text else text
-
-
-def short_name(description: str, unit: str | None = None, classification: str = "",
-               code: str = "") -> str:
-    desc, _ = split_unit(description, unit, classification)
-    return sentence_case(expand(desc, code[:2]))
 
 
 # ---- official headings -------------------------------------------------------------

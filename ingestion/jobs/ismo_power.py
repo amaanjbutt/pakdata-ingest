@@ -29,17 +29,22 @@ from __future__ import annotations
 import calendar
 import io
 import json
+import logging
 import re
 import zipfile
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from ingestion.framework import FetchedFile, IngestionJob, Record
 from ingestion.plants_pk import canon_disco, canon_plant
 
+log = logging.getLogger("pakdata.ingest")
+
 SITE = "https://www.ismo.gov.pk"
 API = f"{SITE}/api/v1"
 SOURCE_URL = f"{SITE}/dashboard"
+LOAD_DAYS = 150   # a daily run loads the months that ended in the last 150 days, and reads one month more:
+                  # a sheet repeated under two months is only seen while both are read
 
 _MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_abbr) if m}
 _MONTH_NAME = re.compile(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[\s\-']*(\d{4}|\d{2})\b", re.I)
@@ -218,9 +223,10 @@ def _block_sigs(recs: list[Record]) -> dict[str, tuple]:
     return {k: tuple(sorted(v)) for k, v in sig.items()}
 
 
-def parse_bundle(files: dict[str, bytes]) -> list[Record]:
+def parse_bundle(files: dict[str, bytes], since: date | None = None) -> list[Record]:
     """The hourly price workbook + every monthly workbook (named month_YYYY-MM_<upload>.xlsx) →
-    records, with the cross-checks described in the module docstring. Pure."""
+    records, with the cross-checks described in the module docstring. Months that ended on `since` or
+    earlier only serve the checks. Pure."""
     out: list[Record] = []
     price_profile: dict[date, list[float]] = {}
     if "price.xlsx" in files:
@@ -251,6 +257,8 @@ def parse_bundle(files: dict[str, bytes]) -> list[Record]:
         for sid, sig in _block_sigs(recs).items():
             seen[(sid, sig)].add(m)
     for m, (_, recs) in sorted(chosen.items()):
+        if since and m <= since:
+            continue
         sigs = _block_sigs(recs)
         out += [r for r in recs if len(seen[(r.series_id, sigs[r.series_id])]) == 1]
     return out
@@ -304,6 +312,7 @@ def _token(bundle_js: str) -> str:
 class IsmoPowerJob(IngestionJob):
     name = "ismo_power"
     source = "ISMO"
+    _since: date | None = None    # None = load every month read
 
     def _get(self, url: str, headers: dict | None = None) -> bytes:
         from ingestion import http_client
@@ -318,6 +327,7 @@ class IsmoPowerJob(IngestionJob):
         auth = {"Authorization": "Bearer " + _token(self._get(SITE + js.group(1)).decode("utf-8", "replace")),
                 "Accept": "application/json"}
         today = date.today()
+        self._since = None if backfill else today - timedelta(days=LOAD_DAYS)
         out: list[FetchedFile] = []
         bundle: dict[str, bytes] = {}
         for ds in json.loads(self._get(f"{API}/mo-data", auth)):
@@ -328,12 +338,14 @@ class IsmoPowerJob(IngestionJob):
                 continue
             for f in files:
                 m = month_of(f.get("name") or "")
-                if m and (backfill or (today - m).days < 150):
+                if m and (backfill or (today - m).days < LOAD_DAYS + 31):
                     key = f"month_{m:%Y-%m}_{(f.get('date') or '')[:10]}_{f.get('id')}.xlsx"
                     try:
                         bundle[key] = self._get(f["file_path"])
-                    except Exception:  # noqa: BLE001 — ISMO links some uploads to missing files
-                        continue
+                    except Exception as exc:  # noqa: BLE001 — ISMO links some uploads to missing files
+                        log.warning("%s: %s not fetched (%s)", self.name, f.get("name"), exc)
+        if "price.xlsx" not in bundle:
+            raise ValueError("ISMO lists no hourly marginal price file")
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for k, v in bundle.items():
@@ -354,7 +366,7 @@ class IsmoPowerJob(IngestionJob):
     def parse(self, f: FetchedFile) -> list[Record]:
         if f.filename == "ismo_bundle.zip":
             with zipfile.ZipFile(io.BytesIO(f.content)) as z:
-                return parse_bundle({n: z.read(n) for n in z.namelist()})
+                return parse_bundle({n: z.read(n) for n in z.namelist()}, self._since)
         sheets = _sheets(f.content)
         first = next(iter(sheets.values()), [])
         if f.filename == "ismo_plants.xlsx":

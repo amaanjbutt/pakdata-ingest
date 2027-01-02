@@ -100,18 +100,24 @@ class MufapTfcValuationsJob(IngestionJob):
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         items = json.loads(self._post_json(LIST_URL, {"fk_HeaderSubMenuTabId": TAB_ID}))["data"]
         pdfs = [i for i in items if str(i.get("FilePath", "")).lower().split("?")[0].endswith(".pdf")]
-        # The list is oldest-first; take the newest for an incremental run.
+        # The list is oldest-first, and so is the reading: a security's newest name and rating are kept. An
+        # incremental run takes the newest.
         pdfs = pdfs if backfill else pdfs[-INCREMENTAL_FILES:]
         out: list[FetchedFile] = []
-        for item in reversed(pdfs):
+        errors: list[Exception] = []
+        for item in pdfs:
             try:
                 content = self.http_get(FILE_BASE + item["FilePath"])
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 — one day's file must not cost the others
+                errors.append(exc)
                 continue
-            if content[:4] != b"%PDF":
+            if content[:4] != b"%PDF":  # a block page with status 200
+                errors.append(ValueError(f"{item['FilePath']} is not a PDF ({len(content)} bytes)"))
                 continue
             out.append(FetchedFile(filename=str(item.get("Title", "tfc")).strip() + ".pdf",
                                    content=content, when=date.today()))
+        if errors and not out:  # blocked or down, not "no new data"
+            raise errors[0]
         return out
 
     def parse(self, f: FetchedFile):
@@ -152,6 +158,8 @@ class MufapTfcValuationsJob(IngestionJob):
                         ON CONFLICT (code, obs_date) DO UPDATE SET
                             price=EXCLUDED.price, traded_status=EXCLUDED.traded_status,
                             revised_at=now()
+                        WHERE (security_prices.price, security_prices.traded_status)
+                              IS DISTINCT FROM (EXCLUDED.price, EXCLUDED.traded_status)
                         """,
                         (r.code, obs_date, r.price, r.traded_status),
                     )

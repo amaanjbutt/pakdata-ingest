@@ -315,7 +315,6 @@ SPLICED: dict[tuple[str, str], float] = {
 SPLICES_PATH = os.path.join(os.path.dirname(__file__), "easydata_splices.csv")
 
 _HB20 = _HB + "Ch-10.xlsx"
-_HB21 = _HB + "Ch-11.xlsx"
 _MSB25 = _HB + "publications/Statistical_Bulletin_June_2025_Complete_Publication20_Statistical-Bulletin-June-2025.pdf"
 _DC = "2026-12-23"
 

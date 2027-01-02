@@ -82,6 +82,7 @@ class DeriveKiborJob(IngestionJob):
             return {"status": status, "rows": inserted, "tenors": sorted(points)}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc), None)
+            self.alert_failure(run_id, exc, str(exc))
             raise
 
     def _ensure_series(self, tenor: str) -> None:

@@ -48,12 +48,13 @@ class PdfReportJob(IngestionJob):
                 errors.append(exc)
                 continue
             if content[:4] != b"%PDF":  # SBP redesign catch-all shell, not a PDF
+                errors.append(ValueError(f"{url} is not a PDF ({len(content)} bytes)"))
                 continue
             name = url.rsplit("/", 1)[-1] or "report.pdf"
             out.append(FetchedFile(filename=name, content=content, when=when))
-        # Every download failed = the source is unreachable (e.g. it started blocking our
-        # IP), not "no new data" — fail the run so it alerts instead of looking healthy.
-        if urls and len(errors) == len(urls):
+        # No linked report came = the source is unreachable (e.g. it started blocking our IP, or
+        # serves its shell for every file), not "no new data" — fail the run so it alerts.
+        if errors and not out:
             raise errors[0]
         return out
 

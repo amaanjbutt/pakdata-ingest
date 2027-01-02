@@ -131,7 +131,7 @@ class MufapFundReturnsJob(IngestionJob):
             with conn.cursor() as cur:
                 cur.executemany(
                     """
-                    INSERT INTO fund_returns (fund_id, obs_date, rating, benchmark,
+                    INSERT INTO fund_returns AS r (fund_id, obs_date, rating, benchmark,
                         ytd, mtd, d1, d15, d30, d90, d180, d270, d365, revised_at)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, now())
                     ON CONFLICT (fund_id, obs_date) DO UPDATE SET
@@ -140,6 +140,10 @@ class MufapFundReturnsJob(IngestionJob):
                         d15=EXCLUDED.d15, d30=EXCLUDED.d30, d90=EXCLUDED.d90,
                         d180=EXCLUDED.d180, d270=EXCLUDED.d270, d365=EXCLUDED.d365,
                         revised_at=now()
+                    WHERE (r.rating, r.benchmark, r.ytd, r.mtd, r.d1, r.d15, r.d30, r.d90, r.d180, r.d270, r.d365)
+                          IS DISTINCT FROM (EXCLUDED.rating, EXCLUDED.benchmark, EXCLUDED.ytd, EXCLUDED.mtd,
+                              EXCLUDED.d1, EXCLUDED.d15, EXCLUDED.d30, EXCLUDED.d90, EXCLUDED.d180, EXCLUDED.d270,
+                              EXCLUDED.d365)
                     """,
                     params,
                 )

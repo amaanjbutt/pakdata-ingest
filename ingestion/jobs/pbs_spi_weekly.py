@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import io
 import re
+import sys
 from datetime import date, datetime, timedelta
 
 import pdfplumber
@@ -374,11 +375,22 @@ class PbsSpiWeeklyJob(IngestionJob):
                 timeout=45, follow_redirects=True,
             )
         except httpx.HTTPError:
+            self._missed()
             return None
         ctype = resp.headers.get("content-type", "")
         if resp.status_code == 200 and "pdf" in ctype and resp.content[:4] == b"%PDF":
             return resp.content
+        self._missed(resp)
         return None
+
+    def _missed(self, resp=None) -> None:
+        """Remember a request PBS did not answer: the network error being handled, or a status other than "no such
+        file" (a week that isn't out is a 404 or an HTML page). `fetch` raises the first when nothing came in."""
+        exc = sys.exc_info()[1]
+        if resp is not None and resp.status_code >= 400 and resp.status_code not in (404, 410):
+            exc = RuntimeError(f"HTTP Error {resp.status_code}: {resp.url}")
+        if exc is not None:
+            self._errors = [*getattr(self, "_errors", []), exc]
 
     def _get(self, url: str) -> bytes | None:
         import httpx
@@ -389,9 +401,11 @@ class PbsSpiWeeklyJob(IngestionJob):
             resp = httpx.get(url, headers={"User-Agent": settings.user_agent}, timeout=90,
                              follow_redirects=True)
         except httpx.HTTPError:
+            self._missed()
             return None
         if resp.status_code == 200 and resp.content[:4] == b"%PDF":
             return resp.content
+        self._missed(resp)
         return None
 
     def _held_weeks(self) -> set[date]:
@@ -413,6 +427,7 @@ class PbsSpiWeeklyJob(IngestionJob):
             page = httpx.get(ARCHIVE_PAGE, headers={"User-Agent": settings.user_agent},
                              timeout=60, follow_redirects=True).text
         except httpx.HTTPError:
+            self._missed()
             return []
         cutoff = date.today() - timedelta(weeks=weeks)
         out = []
@@ -436,6 +451,7 @@ class PbsSpiWeeklyJob(IngestionJob):
                                      timeout=90, follow_redirects=True)
                     batch = resp.json() if resp.status_code == 200 else []
                 except (httpx.HTTPError, ValueError):
+                    self._missed()
                     break
                 if not isinstance(batch, list) or not batch:
                     break  # WordPress answers 400 past the last page
@@ -467,6 +483,13 @@ class PbsSpiWeeklyJob(IngestionJob):
         return out
 
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
+        self._errors: list[BaseException] = []
+        out = self._files(backfill)
+        if self._errors and not out:  # blocked or down, not "no bulletin this week"
+            raise self._errors[0]
+        return out
+
+    def _files(self, backfill: bool) -> list[FetchedFile]:
         out: list[FetchedFile] = []
         if not backfill:
             out = self._recent_listed(self._held_weeks())
@@ -479,6 +502,7 @@ class PbsSpiWeeklyJob(IngestionJob):
                 page = httpx.get(ARCHIVE_PAGE, headers={"User-Agent": settings.user_agent},
                                  timeout=60, follow_redirects=True).text
             except httpx.HTTPError:
+                self._missed()
                 page = ""
             held = self._held_weeks()
             todo = [(d, u) for d, u in archive_entries(page) if d not in held]

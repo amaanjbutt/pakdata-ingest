@@ -193,6 +193,8 @@ class MufapFundStatsJob(IngestionJob):
                     VALUES (%s,%s,%s,%s, now())
                     ON CONFLICT (fund_id, payout_date) DO UPDATE SET
                         per_unit=EXCLUDED.per_unit, ex_nav=EXCLUDED.ex_nav, revised_at=now()
+                    WHERE (fund_payouts.per_unit, fund_payouts.ex_nav)
+                          IS DISTINCT FROM (EXCLUDED.per_unit, EXCLUDED.ex_nav)
                     """,
                     params,
                 )
@@ -230,6 +232,8 @@ class MufapFundStatsJob(IngestionJob):
                     ON CONFLICT (fund_id, obs_date) DO UPDATE SET
                         ter_mtd=EXCLUDED.ter_mtd, ter_ytd=EXCLUDED.ter_ytd,
                         mf=EXCLUDED.mf, sm=EXCLUDED.sm, revised_at=now()
+                    WHERE (fund_expenses.ter_mtd, fund_expenses.ter_ytd, fund_expenses.mf, fund_expenses.sm)
+                          IS DISTINCT FROM (EXCLUDED.ter_mtd, EXCLUDED.ter_ytd, EXCLUDED.mf, EXCLUDED.sm)
                     """,
                     params,
                 )

@@ -494,6 +494,7 @@ class DeriveIndicatorsJob(IngestionJob):
             return {"status": status, "rows": total, "series": made, "skipped": skipped}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc), None)
+            self.alert_failure(run_id, exc, str(exc))
             raise
 
     def _ensure_series(self, s: Spec) -> None:
@@ -515,7 +516,7 @@ class DeriveIndicatorsJob(IngestionJob):
                 cur.executemany(
                     """INSERT INTO observations (series_id, obs_date, value, dims, flagged, revised_at)
                        VALUES (%s, %s, %s, '{}'::jsonb, false, now())
-                       ON CONFLICT (series_id, obs_date, dims) DO UPDATE SET value = EXCLUDED.value
+                       ON CONFLICT (series_id, obs_date, dims) DO UPDATE SET value = EXCLUDED.value, revised_at = now()
                        WHERE observations.value IS DISTINCT FROM EXCLUDED.value""",
                     [(sid, d, v) for d, v in pts],
                 )

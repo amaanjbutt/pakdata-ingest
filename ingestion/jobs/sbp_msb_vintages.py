@@ -1,5 +1,5 @@
 """Monthly SBP Monthly Statistical Bulletin refresh — keeps the bulletin series and the
-revision vintages current (HANDOFF §B1.1).
+revision vintages current.
 
 Two jobs, because SBP only answers GitHub's runners while the rebuild belongs next to
 the database:
@@ -97,6 +97,7 @@ class SbpMsbFetchJob(IngestionJob):
             return {"status": "success", "rows": len(added), "issues": got}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc)[:500], None)
+            self.alert_failure(run_id, exc, str(exc)[:500])
             raise
 
     def _fetch_issue(self, msb, issue: str, page_url: str) -> dict | None:
@@ -169,6 +170,7 @@ class VintagesRefreshJob(IngestionJob):
             return {"status": "success", "rows": int(n)}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc)[:500], None)
+            self.alert_failure(run_id, exc, str(exc)[:500])
             raise
 
 

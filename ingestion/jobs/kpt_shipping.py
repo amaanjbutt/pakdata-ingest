@@ -397,7 +397,7 @@ CATALOG = [
                      "statement, to the tonne, since. Container ships count the weight of their boxes.", **_C),
     dict(id="ports.karachi.cargo_handled_monthly", name="Karachi Port cargo handled (monthly)", unit="metric ton",
          frequency_override="monthly", max_value=3e7,
-         dimensions={"level": ["total", "cargo_type"], "direction": _DIR, "cargo": CARGO_TYPES[:5]},
+         dimensions={"level": ["total", "cargo_type"], "direction": _DIR, "cargo": CARGO_TYPES},
          description="Tonnes of cargo discharged and loaded at Karachi Port each month, by direction and cargo "
                      "type, from Karachi Port Trust's tonnage report (July 2020 → October 2026) and the sum of "
                      "its daily statements since. Dated the last day of the month.", **_C),

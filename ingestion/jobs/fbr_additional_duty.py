@@ -266,12 +266,10 @@ def acd_for(cd: tuple[float | None, str | None], code: str, rule: Rule, listed: 
         return rule.slabs.get("specific") if txt else None
     if pct in rule.exempt_slabs and not any(code.startswith(p) for p in rule.unless):
         return None
-    if pct in rule.slabs:
+    if pct in rule.slabs:                 # with `unless`, e.g. 72.04 in the 0% slab: the slab's own rate
         return rule.slabs[pct]
     if rule.higher_from is not None and pct >= rule.higher_from:
         return rule.slabs.get("higher")
-    if pct in rule.exempt_slabs:          # e.g. 72.04 in the 0% slab: the slab's own rate
-        return rule.slabs.get(pct)
     return None
 
 

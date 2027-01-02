@@ -210,6 +210,7 @@ REVISION_SOURCES = {
     "nepra_per": "NEPRA performance evaluation reports (earlier editions)",
     "nepra_fca": "NEPRA fuel charges adjustment decisions",
     "nepra_soi": "NEPRA State of Industry Reports (earlier editions)",
+    "pqa_performance": "Port Qasim annual performance table (earlier editions)",
 }
 
 
@@ -814,7 +815,8 @@ def job_status() -> list[dict]:
         last_ok AS (
             SELECT DISTINCT ON (job_name) job_name, started_at AS last_success_at
             FROM ingestion_runs
-            WHERE status IN ('success', 'no_new_data', 'partial')
+            WHERE status IN ('success', 'no_new_data')
+               OR (status = 'partial' AND rows_upserted > 0)   -- as ingestion/scheduler.py _last_success_at
             ORDER BY job_name, started_at DESC
         )
         SELECT l.job_name,

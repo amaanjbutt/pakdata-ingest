@@ -388,12 +388,15 @@ class PbsTradeHsJob(IngestionJob):
             urls = [f"https://web.archive.org/web/{ts}id_/{u}" for ts, u in ARCHIVED] + urls
         else:
             urls = [u for u in urls if "D-10" in u]
-        out = []
+        out: list[FetchedFile] = []
+        errors: list[Exception] = []
         for u in urls:
             try:
                 out.append(FetchedFile(u.rsplit("/", 1)[-1], self.http_get(u), date.today()))
-            except Exception:  # noqa: BLE001 — one missing volume shouldn't sink the rest
-                continue
+            except Exception as exc:  # noqa: BLE001 — one missing volume shouldn't sink the rest
+                errors.append(exc)
+        if errors and not out:  # blocked or down, not "no new data"
+            raise errors[0]
         return out
 
     def parse(self, f: FetchedFile):

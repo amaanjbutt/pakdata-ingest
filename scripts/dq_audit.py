@@ -6,7 +6,7 @@ re-reading the official source, so a value is either confirmed as published, cor
 or reported as unverifiable — never left at "suspicious".
 
   python -m scripts.dq_audit detect [--commit]            # VPS, api container: run the detectors
-  python -m scripts.dq_audit reconcile-easydata [--budget N] [--all] [--apply] [--commit]
+  python -m scripts.dq_audit reconcile-easydata [--budget=N] [--all] [--apply] [--commit]
                                                           # GHA (SBP blocks the VPS): every stored
                                                           # point of each SBP EasyData series vs
                                                           # EasyData's current figures

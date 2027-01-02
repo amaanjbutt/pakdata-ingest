@@ -34,7 +34,6 @@ log = logging.getLogger("pakdata.scheduler")
 
 MAX_JITTER_SECONDS = 120
 LOCK_TTL_SECONDS = int(os.getenv("JOB_LOCK_TTL", "7200"))  # 2h; covers a slow run
-STALENESS_CHECK_HOURS = 1
 # A run still 'running' after this long is presumed dead (killed process, crashed
 # container). Long backfills legitimately run for hours, so keep this generous.
 STUCK_RUN_HOURS = int(os.getenv("STUCK_RUN_HOURS", "12"))
@@ -230,7 +229,8 @@ def stale_report() -> dict[str, tuple[str, str]]:
         if job_name not in JOBS:
             continue  # declared ahead of implementation
         # For "changes rarely" jobs, freshness = last run attempt, not last data.
-        ref = last_run.get(job_name, {}).get("started_at") if job_name in stale_on_run             else last_success.get(job_name)
+        ref = (last_run.get(job_name, {}).get("started_at") if job_name in stale_on_run
+               else last_success.get(job_name))
         if ref is None:
             out[job_name] = (f"staleness: {job_name} has never succeeded",
                              f"No successful run on record; expected every {_span(interval)}.")
@@ -417,6 +417,8 @@ def resource_check() -> list[str]:
 # one lapses, ingestion silently degrades to 0 rows (a 401 per call). This surfaces
 # it ahead of time from known expiry DATES — never key values.
 _KEY_EXPIRY_WARN_DAYS = (21, 14, 7, 3, 1)
+_KEY_EXPIRY_TODO = ("mint a replacement on the EasyData portal and update EASYDATA_API_KEYS in "
+                    "amaanjbutt/pakdata-ingest (+ EASYDATA_KEY_EXPIRIES in the VPS .env)")
 
 
 def key_expiry_check() -> list[str]:
@@ -447,17 +449,13 @@ def key_expiry_check() -> list[str]:
             alerting.alert(
                 f"EasyData key EXPIRED: {name}",
                 f"Key '{name}' expired {-days}d ago ({exp}); EasyData ingestion is "
-                "degrading. Mint a replacement and update EASYDATA_API_KEYS in BOTH "
-                "GHA repos (amaanjbutt + amaanu01) and the VPS .env, plus "
-                "EASYDATA_KEY_EXPIRIES here.",
+                f"degrading: {_KEY_EXPIRY_TODO}",
             )
         elif days in _KEY_EXPIRY_WARN_DAYS:
             warned.append(name)
             alerting.alert(
                 f"EasyData key expiring in {days}d: {name}",
-                f"Key '{name}' expires {exp} ({days}d away). Mint a replacement "
-                "before then and update EASYDATA_API_KEYS in both GHA repos + the "
-                "VPS .env, plus EASYDATA_KEY_EXPIRIES here.",
+                f"Key '{name}' expires {exp} ({days}d away). Before then: {_KEY_EXPIRY_TODO}",
             )
     if not warned:
         log.info("key_expiry_check: no EasyData key within %dd of expiry",
@@ -551,7 +549,7 @@ def build_scheduler() -> BlockingScheduler:
                   id="search_report", name="search_report")
     log.info("scheduled %-22s cron=Mondays 08:30", "search_report")
 
-    # whole-dataset files (CSV + Excel per dataset) to R2 for the Data pass / Pro / Business — only
+    # whole-dataset files (CSV + Excel per dataset) to R2 for the paid plans — only
     # datasets whose rows changed are rewritten (scripts/bulk_files.py)
     sched.add_job(bulk_files_job, trigger=CronTrigger(hour=3, minute=20, timezone=settings.timezone),
                   id="bulk_files", name="bulk_files")

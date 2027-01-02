@@ -65,10 +65,6 @@ _DATE_FORMATS = ["%Y-%m-%d", "%d-%b-%Y", "%d-%m-%Y", "%d/%m/%Y", "%b-%Y", "%Y-%m
 
 # ---- pure helpers (unit/frequency/id/date mapping) --------------------------
 
-def strip_html(text: str | None) -> str:
-    return re.sub(r"<[^>]+>", "", text or "").strip()
-
-
 def map_unit(raw_unit: str | None, series_name: str | None) -> str:
     u = (raw_unit or "").strip().lower()
     name = (series_name or "").lower()
@@ -126,13 +122,6 @@ def to_iso_date(raw: str | None) -> str | None:
         except ValueError:
             continue
     return None
-
-
-def _dataset_slug(dataset_code: str) -> str:
-    s = dataset_code.lower()
-    if s.startswith("ts_"):
-        s = s[3:]
-    return re.sub(r"[^a-z0-9]+", "_", s).strip("_")
 
 
 def _series_suffix(series_code: str) -> str:

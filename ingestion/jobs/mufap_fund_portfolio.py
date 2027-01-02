@@ -154,6 +154,8 @@ class MufapFundPortfolioJob(IngestionJob):
             navs_filled = 0
             funds_done = 0
             streak_403 = 0
+            answered = 0
+            first_error: Exception | None = None
             stop_reason = None
             for fid in fund_ids:
                 if time.monotonic() > deadline:
@@ -170,10 +172,12 @@ class MufapFundPortfolioJob(IngestionJob):
                     )
                     as_of, rows = parse_portfolio(resp.text)
                 except Exception as exc:  # skip a bad fund, keep going
+                    first_error = first_error or exc
                     streak_403 = streak_403 + 1 if "403" in str(exc) else 0
                     alerting.alert_unless_403(f"{self.name}: fund fetch failed", f"fund {fid}: {exc}")
                     continue
                 streak_403 = 0
+                answered += 1
                 navs_filled += self._fill_navs(fid, resp.text)
                 if as_of and rows:
                     total += self._upsert(fid, as_of, rows)
@@ -182,6 +186,8 @@ class MufapFundPortfolioJob(IngestionJob):
             if funds_done == 0 and streak_403 >= MAX_CONSECUTIVE_403:
                 # Blocked from the start: a 403 failure (alert-suppressed), not a partial.
                 raise RuntimeError(f"HTTP Error 403: stopped before any fund — {stop_reason}")
+            if first_error and not answered:  # MUFAP down: `success` would hold the queue back for 12 hours
+                raise first_error
             status = "partial" if stop_reason else "success"
             msg = f"{stop_reason}; {funds_done}/{len(fund_ids)} funds" if stop_reason else None
             self._finish(run_id, status, total, msg, None)

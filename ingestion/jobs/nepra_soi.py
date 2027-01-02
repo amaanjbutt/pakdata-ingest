@@ -64,7 +64,6 @@ SELLERS = {
     "Imports from Iran (Tavanir)": "Imports",
     "Small power producers (together)": "Mixed",
 }
-HYDEL = "WAPDA hydel stations (together)"
 EVIDENCE = "nepra_soi: "   # marks the notes this job owns
 
 _FY = "Fiscal years end on 30 June, the date of each figure."

@@ -1,16 +1,15 @@
 """derive_auctions — auction cut-off yields from EasyData (reliable + deep history).
 
-`kibor.asp`'s auction tables stopped updating after the 2026 SBP redesign, so the
-scraped `sbp_auctions` job is stuck. EasyData carries the same primary-market cut-off
-yields with YEARS of history — datasets `TS_GP_BAM_SIRTBIL_AH` (T-Bills 3/6/12m) and
-`TS_GP_BAM_SIRPIBS_AH` (PIBs 2y–30y), ingested as `banking.cut_off_yield_*` via the
+`kibor.asp`, which `sbp_auctions` reads, shows only the latest auctions. EasyData carries
+the same primary-market cut-off yields with YEARS of history — datasets
+`TS_GP_BAM_SIRTBIL_AH` (T-Bills 3/6/12m) and `TS_GP_BAM_SIRPIBS_AH` (PIBs 2y–30y), ingested as `banking.cut_off_yield_*` via the
 reliable EasyData pipeline. This job derives the flagship `rates.auction.{tbill,pib}.*`
 series and the dedicated `auctions` table from those observations — a pure DB derivation
 (no external fetch), so it refreshes automatically as EasyData ingests new auctions and
 backfills the deep history the scrape never had.
 
 GIS / Ijara Sukuk cut-offs are NOT in EasyData, so `sbp_auctions` still covers those.
-Since 2026-11-12 `sbp_auctions` also writes T-Bill/PIB cut-offs again, from kibor.asp's
+`sbp_auctions` also writes T-Bill/PIB cut-offs (again since 2026-11-12), from kibor.asp's
 dated tables, weeks before EasyData has them and to four decimals (EasyData rounds to
 two: 11.9999 vs 12.00). One writer per point: this job inserts with ON CONFLICT DO NOTHING
 (like `derive_kibor`), so a cut-off already stored — by the scrape or an earlier run — is
@@ -99,6 +98,7 @@ class DeriveAuctionsJob(IngestionJob):
             return {"status": "success", "rows": total, "series": len(points)}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc), None)
+            self.alert_failure(run_id, exc, str(exc))
             raise
 
     @staticmethod

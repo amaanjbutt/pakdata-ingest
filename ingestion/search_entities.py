@@ -41,6 +41,11 @@ def market_path(slug: str) -> str:
     return f"/mandi/market/{slug}"
 
 
+def security_path(code: str) -> str:
+    """A code's "/" is "~" in the address (JCL/SUK/041018 -> /securities/JCL~SUK~041018)."""
+    return "/securities/" + quote(code.replace("/", "~"), safe="")
+
+
 def amc_slug(name: str) -> str:
     """/amcs/{slug} — the same rule as amcSlug in frontend/src/lib/pakdata/slugs.ts."""
     s = re.sub(r"\b(limited|ltd|pvt|private)\b\.?", " ", name.lower().replace("&", " and "))
@@ -86,7 +91,7 @@ def _rows_trade(cur) -> list[tuple]:
         sub = f"Traded product · {label} {code} · {_fy_span(f0, f1)}".strip(" ·")
         tariff = duty.get(code)
         if tariff:
-            desc, pct, txt, fy = tariff
+            _, pct, txt, fy = tariff
             rate = f"{pct:g}%" if pct is not None else txt
             sub += f" · customs duty {rate} (FY{fy - 1}-{str(fy)[2:]})" if rate else ""
         out.append(("trade_product", code, name, sub, product_path(code, name), math.log10(1 + value.get(code, 0)),
@@ -233,7 +238,7 @@ def _rows_funds(cur) -> list[tuple]:
         label = {"pib_floating": "Floating-rate PIB", "gis_sukuk": "GoP Ijara Sukuk",
                  "tfc_sukuk": "Corporate TFC / sukuk"}.get(typ, "Debt security")
         out.append(("security", code, name if name != code else code, f"{label} · {code}",
-                    f"/securities/{quote(code, safe='/')}", 2.0, _hay(code, name, label, "bond debt security")))
+                    security_path(code), 2.0, _hay(code, name, label, "bond debt security")))
     return out
 
 

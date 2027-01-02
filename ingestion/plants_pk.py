@@ -309,8 +309,6 @@ DISCOS = {  # canonical spellings of the distribution companies
     "kelectric": "K-Electric", "ke": "K-Electric", "kesc": "K-Electric",
 }
 
-_ROMAN = {"I": "1", "II": "2", "III": "3", "IV": "4", "V": "5"}
-
 
 def _key(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
@@ -325,10 +323,6 @@ for _p in PLANTS:
         _BY_KEY[k] = _p
 
 _seen_unknown: set[str] = set()
-
-
-def _roman(s: str) -> str:
-    return " ".join(_ROMAN.get(t, t) for t in s.split())
 
 
 def split_details(raw: str) -> tuple[str, dict[str, str]]:

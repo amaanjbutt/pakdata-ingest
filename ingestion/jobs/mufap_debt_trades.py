@@ -152,17 +152,22 @@ class MufapDebtTradesJob(IngestionJob):
         pdfs = [i for i in items if str(i.get("FilePath", "")).lower().split("?")[0].endswith(".pdf")]
         pdfs = pdfs if backfill else pdfs[-INCREMENTAL_FILES:]
         out: list[FetchedFile] = []
+        errors: list[Exception] = []
         for item in pdfs:
             fp = str(item.get("FilePath", ""))
             url = fp if fp.startswith("http") else FILE_BASE + "/" + fp.lstrip("/")
             try:
                 content = self.http_get(url)
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 — one file must not cost the others
+                errors.append(exc)
                 continue
-            if content[:4] != b"%PDF":
+            if content[:4] != b"%PDF":  # a block page with status 200
+                errors.append(ValueError(f"{url} is not a PDF ({len(content)} bytes)"))
                 continue
             out.append(FetchedFile(filename=str(item.get("Title", "trades")).strip() + ".pdf",
                                    content=content, when=date.today()))
+        if errors and not out:  # blocked or down, not "no new data"
+            raise errors[0]
         return out
 
     def parse(self, f: FetchedFile):

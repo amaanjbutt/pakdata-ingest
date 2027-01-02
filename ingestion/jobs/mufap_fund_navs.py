@@ -291,6 +291,7 @@ class MufapFundNavsJob(IngestionJob):
                     VALUES (%s, %s, %s, now())
                     ON CONFLICT (fund_id, obs_date) DO UPDATE SET
                         nav = EXCLUDED.nav, revised_at = now()
+                    WHERE fund_navs.nav IS DISTINCT FROM EXCLUDED.nav
                     """,
                     [(fund_id, d, v) for d, v in series],
                 )
@@ -330,6 +331,9 @@ class MufapFundNavsJob(IngestionJob):
                         nav=EXCLUDED.nav, offer=EXCLUDED.offer,
                         repurchase=EXCLUDED.repurchase, front_end=EXCLUDED.front_end,
                         back_end=EXCLUDED.back_end, revised_at=now()
+                    WHERE (fund_navs.nav, fund_navs.offer, fund_navs.repurchase, fund_navs.front_end, fund_navs.back_end)
+                          IS DISTINCT FROM (EXCLUDED.nav, EXCLUDED.offer, EXCLUDED.repurchase, EXCLUDED.front_end,
+                                            EXCLUDED.back_end)
                     """,
                     nav_params,
                 )

@@ -115,12 +115,15 @@ def _num(text) -> float | None:
 
 
 def _parse_maturity(text: str) -> date | None:
+    """A maturity, or an issue date. One before 1950 is a century out: the files of 24 May and 30 November 2022
+    print the bonds of 2030 and 2031 as 1930 and 1931."""
     t = (text or "").strip()
     for fmt in _MATURITY_FORMATS:
         try:
-            return datetime.strptime(t, fmt).date()
+            d = datetime.strptime(t, fmt).date()
         except ValueError:
             continue
+        return d.replace(year=d.year + 100) if d.year < 1950 else d
     return None
 
 
@@ -362,17 +365,21 @@ class MufapDebtPricesJob(IngestionJob):
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         items = json.loads(self._post_json(LIST_URL, {"fk_HeaderSubMenuTabId": TAB_ID}))["data"]
         out: list[FetchedFile] = []
+        errors: list[Exception] = []
         for prefix in _SOURCES:
             files = daily_files(items, prefix)
             if not backfill:
                 files = files[:INCREMENTAL_FILES]
-            for d, url in files:
+            for d, url in sorted(files, key=lambda f: f[0]):  # oldest day first: a bond's newest SBP code is kept
                 try:
                     content = self.http_get(url)
-                except Exception:
+                except Exception as exc:  # noqa: BLE001 — one day's file must not cost the others
+                    errors.append(exc)
                     continue
                 out.append(FetchedFile(filename=f"{prefix}{d:%d%m%Y}.csv",
                                        content=content, when=d))
+        if errors and not out:  # blocked or down, not "no new data"
+            raise errors[0]
         return out
 
     def parse(self, f: FetchedFile):
@@ -418,6 +425,8 @@ class MufapDebtPricesJob(IngestionJob):
                         ON CONFLICT (code, obs_date) DO UPDATE SET
                             price=EXCLUDED.price, net_change=EXCLUDED.net_change,
                             revised_at=now()
+                        WHERE (security_prices.price, security_prices.net_change)
+                              IS DISTINCT FROM (EXCLUDED.price, EXCLUDED.net_change)
                         """,
                         (r.code, obs_date, r.price, r.net_change),
                     )

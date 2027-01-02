@@ -47,17 +47,14 @@ SCHEDULES: list[Schedule] = [
     Schedule("cost_of_living", {"hour": 11, "minute": 30, "day_of_week": "sat"},
              expected_interval=timedelta(days=9)),
     # Derived auction cut-offs (T-Bill/PIB) from the EasyData SIRTBIL/SIRPIBS series —
-    # reliable + deep history vs the stuck kibor.asp scrape. Pure DB derivation; run
-    # daily after the EasyData syncs land (GHA 01/13 + 07/19 UTC).
+    # deep history; a cut-off sbp_auctions already stored is never rewritten. Pure DB
+    # derivation; run daily after the morning's EasyData syncs land.
     Schedule("derive_auctions", {"hour": 9, "minute": 0},
              expected_interval=timedelta(days=14)),
     # Full KIBOR history (2005→) into the flagship rates.kibor.* ids from the EasyData
     # SIRKIBOR series. Pure DB derivation; the same-day sbp_kibor scrape wins on overlap.
     Schedule("derive_kibor", {"hour": 9, "minute": 15},
              expected_interval=timedelta(days=14)),
-    # The derived layer (real rates, spreads, import cover, essentials
-    # inflation, fund-category yields...) — recomputed after its inputs land: the
-    # morning EasyData/KIBOR derivations, the evening MUFAP runs, and Saturday's SPI.
     # Punjab AMIS wholesale prices (reachable from the VPS): the ~22 major mandis every
     # evening once the day's prices are in; every market weekly in the quiet early hours.
     Schedule("amis_prices", {"hour": 21, "minute": 30},
@@ -86,12 +83,15 @@ SCHEDULES: list[Schedule] = [
     # so a weekly look; quiet weeks are normal.
     Schedule("pqa_port_performance", {"day_of_week": "mon", "hour": 11, "minute": 40},
              expected_interval=timedelta(days=400), stale_on_run=True),
+    # The derived layer (real rates, spreads, import cover, essentials
+    # inflation, fund-category yields...) — recomputed after its inputs land: the
+    # morning EasyData/KIBOR derivations, the evening MUFAP runs, and Saturday's SPI.
     Schedule("derive_indicators", {"hour": 9, "minute": 45},
              expected_interval=timedelta(days=3)),
     Schedule("derive_indicators", {"hour": 23, "minute": 30},
              expected_interval=timedelta(days=3)),
-    # Nightly data-quality sweep (quarantine NAV spikes / impossible prices & yields,
-    # correct unambiguous SBP unit slips) after the MUFAP (19/22 PKT) + EasyData runs.
+    # Data-quality sweep (quarantine NAV spikes / impossible prices & yields, flag likely SBP
+    # unit slips) after the night's MUFAP + EasyData runs, and again after the morning's.
     Schedule("data_quality", {"hour": 5, "minute": 30},
              expected_interval=timedelta(days=3)),
     Schedule("data_quality", {"hour": 12, "minute": 30},
@@ -123,7 +123,7 @@ SCHEDULES: list[Schedule] = [
 ]
 
 
-# Jobs scheduled EXTERNALLY on GitHub Actions (easydata_sync + SBP — see §10),
+# Jobs scheduled EXTERNALLY on GitHub Actions (docs/ingestion.md says which workflow),
 # NOT run by this scheduler, but still MONITORED here so their staleness surfaces
 # and alerts. Without this, the biggest source (EasyData) fails invisibly.
 MONITORED_EXTERNAL: list[Schedule] = [

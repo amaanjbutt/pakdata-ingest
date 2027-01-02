@@ -52,11 +52,14 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 from ingestion.framework import FetchedFile, IngestionJob
+
+log = logging.getLogger("pakdata.fbr_valuation_rulings")
 
 PAGE_URL = "https://www.fbr.gov.pk/showvaluations"
 LIST_URL = "https://www.fbr.gov.pk/Home/LoadVALUATIONs"
@@ -554,7 +557,7 @@ def parse_ruling(ruling_id: int, pages: list[list[Tok]], source: str, known_numb
     if number and printed and printed != number and known_numbers and printed in known_numbers:
         return ParsedRuling(ruling_id, source, "no_values")
     text = text_of(pages)
-    rows, rejected, found = parse_values(pages, known_codes)
+    rows, rejected, _ = parse_values(pages, known_codes)
     if not legible(rows):
         rows = []
     status = ("parsed" if rows and not rejected else "partial" if rows else "no_values")
@@ -710,6 +713,7 @@ class FbrValuationRulingsJob(IngestionJob):
 
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         from app import db
+        from ingestion import http_client
 
         listing = self._list()
         rulings = parse_list(listing.decode("utf-8", "replace"))  # raises on a non-JSON answer
@@ -744,14 +748,18 @@ class FbrValuationRulingsJob(IngestionJob):
             if n >= PDF_BUDGET and not backfill:
                 break
             n += 1
-            content = b"missing"
+            content, down = b"missing", False
             for u in pdf_candidates(r.pdf_url, r.number_raw):
                 try:
                     content = self.http_get(u)
                 except Exception as exc:  # noqa: BLE001 — a dead link is that ruling's status, not the run's
                     content = f"missing: {exc}".encode()[:200]
+                    down = down or http_client.is_transient(exc)
                 if content[:4] == b"%PDF":
                     break
+            if down and content[:4] != b"%PDF":   # FBR didn't answer: `missing` would never be asked for again
+                log.warning("%s: ruling %s not fetched, left for the next run (%s)", self.name, r.ruling_id, content[:150])
+                continue
             out.append(FetchedFile(f"pdf|{r.ruling_id}", content, r.listed_on))
         return out
 

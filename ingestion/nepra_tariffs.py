@@ -219,7 +219,6 @@ CLASSES: dict[str, TariffClass] = {c.code: c for c in [
 GROUPS = ["Residential", "Commercial", "General services", "Industrial", "Bulk supply", "Agriculture",
           "Temporary supply", "Other"]
 
-TOU = ("", "peak", "off_peak")
 CONSUMER_GROUPS = ("lifeline", "protected", "unprotected")
 
 
@@ -623,17 +622,3 @@ def schedules_of(doc: dict) -> list[Schedule]:
     if problems:
         raise ValueError("; ".join(sorted(set(problems))))
     return out
-
-
-def merge_determined(rows: list[Row], determined: list[Row]) -> list[Row]:
-    """Fill each row's determined rate from a company's own determined schedule (matched on
-    item and time of use). Pure."""
-    by = {(r.item_key, r.tou): r.determined for r in determined if r.determined is not None}
-    for r in rows:
-        if (r.item_key, r.tou) in by:
-            r.determined = by[(r.item_key, r.tou)]
-    return rows
-
-
-def disco_of(text: str) -> str | None:
-    return canon_disco(text)

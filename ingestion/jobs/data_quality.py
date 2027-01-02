@@ -153,6 +153,7 @@ class DataQualityJob(IngestionJob):
             return {"status": "success", "rows": total, **res}
         except Exception as exc:
             self._finish(run_id, "failed", 0, str(exc), None)
+            self.alert_failure(run_id, exc, str(exc))
             raise
 
     def _identity_checks(self) -> dict[str, list]:

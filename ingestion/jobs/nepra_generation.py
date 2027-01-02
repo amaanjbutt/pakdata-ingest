@@ -30,11 +30,14 @@ from __future__ import annotations
 
 import calendar
 import html
+import logging
 import re
 from datetime import date
 
 from ingestion.framework import FetchedFile, IngestionJob, Record
 from ingestion.plants_pk import canon_plant
+
+log = logging.getLogger("pakdata.ingest")
 
 BASE = "https://nepra.org.pk/publications/State%20of%20Industry%20Reports"
 FIRST_FY = 2017  # FY2017-18
@@ -70,14 +73,10 @@ CATALOG = [
                      "bagasse). FY2017-18 onward."),
 ]
 
-# The first sentence is what the series page and search results lead with; the declared
-# `dimensions` are the headline filters (the series page and API examples default to them).
+# The first sentence is what the series page and search results lead with.
 _LEADS = {'energy.generation.plant': 'Monthly electricity generation of every power plant in Pakistan.', 'energy.utilization.plant': 'Monthly utilization of every power plant in Pakistan.', 'energy.capacity.installed': 'Installed capacity of every power plant in Pakistan.', 'energy.capacity.dependable': 'Dependable capacity of every power plant in Pakistan.', 'energy.generation.by_source': "Pakistan's monthly electricity generation by source: hydel, thermal, coal, nuclear, wind, solar."}
-_DIMS = {}
 for _c in CATALOG:
     _c["description"] = f"{_LEADS[_c['id']]} {_c['description'].replace('`', '')}"
-    if _c["id"] in _DIMS:
-        _c["dimensions"] = _DIMS[_c["id"]]
 
 
 _ROW = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S | re.I)
@@ -180,6 +179,7 @@ class NepraGenerationJob(IngestionJob):
     def fetch(self, backfill: bool = False) -> list[FetchedFile]:
         # Plant renames are matched across years, so every fiscal year's sheet goes into one file.
         sheets = []
+        errors: list[Exception] = []
         last_fy = date.today().year if date.today().month >= 7 else date.today().year - 1
         for y0 in range(FIRST_FY, last_fy):
             fy = f"{y0}-{str(y0 + 1)[2:]}"
@@ -187,14 +187,18 @@ class NepraGenerationJob(IngestionJob):
                 url = tpl.format(fy=fy)
                 try:
                     frame = self.http_get(url).decode("cp1252", "replace")
-                except Exception:  # noqa: BLE001 — try the next location
+                except Exception as exc:  # noqa: BLE001 — try the next location
+                    errors.append(exc)
                     continue
                 sheet = sheet_url(frame, url)
                 if sheet:
                     sheets.append(self.http_get(sheet).decode("cp1252", "replace"))
                     break
-        if not sheets:
-            return []
+                errors.append(ValueError(f"no generation sheet behind {url}"))
+            else:
+                log.warning("%s: no sheet read for FY%s (%s)", self.name, fy, errors[-1])
+        if not sheets:  # the past years' sheets stay up: blocked or moved, not "no new data"
+            raise errors[0]
         return [FetchedFile(filename="nepra_generation.htm", content=SHEET_BREAK.join(sheets).encode("utf-8"),
                             when=date.today())]
 
